@@ -975,7 +975,8 @@ mod tests {
             ])
             .is_err()
         );
-        let found = find(&std::fs::read_to_string(root.join("f")).unwrap());
+        let text = std::fs::read_to_string(root.join("f")).unwrap();
+        let found = find(&text.replace("\r\n", "\n"));
         assert_eq!(found.len(), 1);
         let known = originals(&root, "f");
         assert_eq!(original_of(&found[0], &known).unwrap(), "old\n");
