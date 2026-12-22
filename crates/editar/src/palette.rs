@@ -18,6 +18,7 @@ const MAX_VISIBLE: usize = 12;
 const MAX_RESULTS: usize = 400;
 
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+type Search = Rc<dyn Fn(String, &mut App) -> Task<Vec<Item>>>;
 type Submit = Rc<dyn Fn(String, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 #[derive(Clone)]
@@ -53,12 +54,14 @@ pub enum Source {
     Files(Arc<Vec<String>>),
     Items(Rc<Vec<Item>>),
     Input(Submit),
+    Search(Search),
 }
 
 pub struct Palette {
     input: Entity<TextInput>,
     source: Source,
     commands: Rc<Vec<Item>>,
+    found: Rc<Vec<Item>>,
     label: SharedString,
     query: String,
     shown: Vec<(usize, Vec<usize>)>,
@@ -104,6 +107,7 @@ impl Palette {
             input,
             source,
             commands,
+            found: Rc::default(),
             label,
             query: String::new(),
             shown: Vec::new(),
@@ -124,6 +128,7 @@ impl Palette {
     fn active(&self) -> Source {
         match &self.source {
             Source::Files(_) if self.query.starts_with('>') => Source::Items(self.commands.clone()),
+            Source::Search(_) => Source::Items(self.found.clone()),
             source => source.clone(),
         }
     }
@@ -131,6 +136,26 @@ impl Palette {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.query = self.input.read(cx).text().to_string();
         let query = self.query.trim_start_matches('>').trim().to_string();
+        if let Source::Search(search) = &self.source {
+            let search = search.clone();
+            self.matching = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                let Ok(work) = cx.update(|cx| search(query, cx)) else {
+                    return;
+                };
+                let found = work.await;
+                this.update(cx, |this, cx| {
+                    let shown = (0..found.len().min(MAX_RESULTS)).map(|ix| (ix, Vec::new()));
+                    let shown = shown.collect();
+                    this.found = Rc::new(found);
+                    this.show(shown, cx);
+                })
+                .ok();
+            }));
+            return;
+        }
         match self.active() {
             Source::Items(items) => {
                 self.matching = None;
@@ -193,7 +218,7 @@ impl Palette {
                     this.update(cx, |this, cx| this.show(shown, cx)).ok();
                 }));
             }
-            Source::Input(_) => cx.notify(),
+            _ => cx.notify(),
         }
     }
 
@@ -216,6 +241,7 @@ impl Palette {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = self.shown.get(self.selected).map(|(ix, _)| *ix);
         match self.active() {
+            Source::Search(_) => {}
             Source::Input(submit) => {
                 let text = self.query.trim().to_string();
                 if text.is_empty() {
@@ -289,7 +315,7 @@ impl Palette {
                             inside,
                         )
                     }
-                    Source::Input(_) => return None,
+                    _ => return None,
                 };
                 Some(
                     h_flex()

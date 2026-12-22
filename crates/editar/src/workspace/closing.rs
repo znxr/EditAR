@@ -3,7 +3,7 @@ use super::*;
 impl Workspace {
     pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home: Arc<Path> = crate::os::home().into();
-        window.set_window_title("EditAR");
+        window.set_window_title(ui::NAME);
         self.root = None;
         self.lsp = None;
         self.compare_from = None;
@@ -62,6 +62,7 @@ impl Workspace {
                     editor.update(cx, |editor, cx| editor.close_in_lsp(cx));
                 }
                 this.items.clear();
+                this.panes = Default::default();
                 this.subscriptions.clear();
                 this.autosaves.clear();
                 this.drafts.clear();

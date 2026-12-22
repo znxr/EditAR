@@ -259,6 +259,12 @@ pub fn supervise() {
         let half = std::thread::available_parallelism().map_or(1, |count| (count.get() / 2).max(1));
         command.env("CARGO_BUILD_JOBS", half.to_string());
     }
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut());
+            Ok(())
+        });
+    }
     let child = match command.spawn() {
         Ok(child) => child.id() as i32,
         Err(error) => {

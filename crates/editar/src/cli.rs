@@ -133,10 +133,9 @@ fn resolve(args: Args, guard: Option<UnixStream>) -> Request {
 }
 
 fn socket_path() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(folder) => PathBuf::from(folder).join("editar.sock"),
-        None => crate::settings::data_dir().join("editar.sock"),
-    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(crate::settings::data_dir, PathBuf::from)
+        .join(format!("{}.sock", ui::NAME.to_lowercase()))
 }
 
 fn hand_over(args: &Args, socket: &Path) -> bool {

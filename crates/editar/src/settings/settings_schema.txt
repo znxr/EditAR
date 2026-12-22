@@ -26,7 +26,7 @@ vim_keys||Your own Vim keys: a list of { "mode": "n", "keys": "<leader>w", "to":
 line_height|Compact;Comfortable;Relaxed|Height of each line of code.
 sidebar_side|Left;Right|Side of the explorer, search and source control.
 sidebar_open||Whether the side bar is open.
-sidebar_panel|Explorer;Search;Git;Compare;Api;Docker|Panel shown in the side bar.
+sidebar_panel|Explorer;Search;Git;Compare;Pulls;Api;Docker|Panel shown in the side bar.
 sidebar_width||Width of the side bar in pixels.
 agent_side|Left;Right|Side of the agent.
 agent_open||Whether the agent panel is open.
@@ -38,6 +38,9 @@ terminal_height||Height of the terminal at the bottom, in pixels.
 terminal_width||Width of the terminal at the side, in pixels.
 git_details|Below;Right|Where a commit opens in the Git graph.
 graph_widths||Sizes you dragged in the Git graph.
+inline_values||Show the value of each variable next to the code while a program is paused.
+inlay_hints||Show types and parameter names inside the code.
+semantic_colors||Let the language server refine the colors of the code.
 sticky_scroll||Keep the class or method you are in at the top.
 sticky_lines||The most lines that sticky scroll can pin.
 breadcrumbs||Show folder, file, class and method above the code.
@@ -103,6 +106,7 @@ agent_connect||Connect to the agent when its panel opens.
 agent_share_file||Attach the open file to your messages.
 agent_thoughts||Keep the reasoning of the agent unfolded.
 agent_notify||Tell you when the agent finishes or needs approval.
+agent_summary||Show the project, the plan and the changes next to a full width chat.
 agent_defaults||Model, mode and other choices for each agent.
 agents||Your own agents: a name and its command as a list.
 servers||Language servers that are off.

@@ -9,6 +9,7 @@ mod caption_buttons;
 mod cli;
 mod commands;
 mod cryo;
+mod debug;
 mod desktop;
 mod dialog;
 mod docker;
@@ -25,6 +26,7 @@ mod palette;
 mod search;
 mod settings;
 mod terminal;
+mod tests;
 mod trust;
 mod viewer;
 mod vim;
@@ -57,13 +59,13 @@ fn create_window(root: Option<PathBuf>, cx: &mut App) -> Option<WindowHandle<Wor
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, fitted, cx))),
         titlebar: Some(TitlebarOptions {
-            title: Some("EditAR".into()),
+            title: Some(ui::NAME.into()),
             appears_transparent: true,
             traffic_light_position: cfg!(target_os = "macos").then_some(point(px(14.), px(12.))),
         }),
         window_min_size: Some(size(px(720.), px(480.))),
         window_decorations: Some(WindowDecorations::Client),
-        app_id: Some("dev.editar.EditAR".into()),
+        app_id: Some(format!("dev.editar.{}", ui::NAME)),
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {

@@ -1,5 +1,21 @@
 use super::*;
 
+fn symbol_entry(item: &Value, roots: &[Arc<Path>]) -> Option<Entry> {
+    let path = from_uri(item["location"]["uri"].as_str()?)?;
+    let range = item["location"].get("range").cloned();
+    let shown = roots.iter().find_map(|root| path.strip_prefix(root).ok());
+    let detail = shown.unwrap_or(&path).to_string_lossy().into_owned();
+    let function = matches!(item["kind"].as_u64(), Some(6 | 9 | 12));
+    Some(Entry::new(
+        symbol_icon(function),
+        item["name"].as_str()?.to_string(),
+        detail,
+        move |this, window, cx| {
+            this.open(path.clone(), range.clone().map(Target::Range), window, cx)
+        },
+    ))
+}
+
 impl Workspace {
     pub(super) fn show(
         &mut self,
@@ -223,6 +239,50 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn pick_project_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folders: Vec<_> = self
+            .folders
+            .iter()
+            .map(|folder| folder.lsp.clone())
+            .collect();
+        let none = folders
+            .iter()
+            .all(|lsp| lsp.read(cx).symbol_sources().is_empty());
+        if none {
+            let text = "Open a file first, so its language server starts";
+            return self.toast(text, false, cx);
+        }
+        let roots: Vec<_> = self
+            .folders
+            .iter()
+            .map(|folder| folder.root.clone())
+            .collect();
+        let search = move |query: String, cx: &mut App| {
+            let requests: Vec<_> = folders
+                .iter()
+                .flat_map(|lsp| lsp.read(cx).symbol_sources())
+                .map(|rpc| rpc.request("workspace/symbol", json!({ "query": query })))
+                .collect();
+            let roots = roots.clone();
+            cx.spawn(async move |_| {
+                let mut found = Vec::new();
+                for reply in requests {
+                    if let Ok(Value::Array(items)) = reply.await {
+                        found.extend(items.iter().filter_map(|item| symbol_entry(item, &roots)));
+                    }
+                }
+                found
+            })
+        };
+        self.show(
+            Source::Search(Rc::new(search)),
+            "Go to a symbol of the project".into(),
+            String::new(),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn pick_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {

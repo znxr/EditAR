@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use ui::menu;
 
 use crate::{
-    api, editor::*, explorer, git::panel::CommitChanges, settings, settings::keymaps, terminal,
-    terminal::panel as terminal_panel, viewer::forms, vim, workspace::*,
+    api, editor::*, explorer, git::conflicts, git::panel::CommitChanges, git::pulls, settings,
+    settings::keymaps, terminal, terminal::panel as terminal_panel, viewer::forms, vim,
+    workspace::*,
 };
 
 macro_rules! bind {
@@ -27,6 +28,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "f1" => OpenPalette,
         "ctrl-g" => GoToLine,
         "secondary-shift-o" => GoToSymbol,
+        "secondary-t" => GoToProjectSymbol,
         "secondary-o" => OpenFile,
         "secondary-k secondary-o" => OpenFolder,
         "secondary-r" => OpenRecent,
@@ -34,6 +36,12 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-k secondary-e" => SwitchFolder,
         "secondary-k e" => RevealActive,
         "secondary-k shift-enter" => PinTab,
+        "secondary-\\" => SplitEditorRight,
+        "secondary-k secondary-\\" => SplitEditorDown,
+        "secondary-k secondary-right" => NextGroup,
+        "secondary-k secondary-left" => PreviousGroup,
+        "secondary-k shift-right" => MoveToNextGroup,
+        "secondary-k secondary-shift-j" => JoinGroups,
         "ctrl-shift-pageup" => MoveTabLeft,
         "ctrl-shift-pagedown" => MoveTabRight,
         "secondary-n" => NewFile,
@@ -62,6 +70,23 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "ctrl-f5" => RunProject,
         "secondary-shift-b" => BuildProject,
         "f5" => DebugProject,
+        "shift-f5" => StopDebugger,
+        "ctrl-shift-f5" => RestartDebugger,
+        "f9" => ToggleBreakpoint,
+        "shift-f9" => EditBreakpoint,
+        "f10" => StepOver,
+        "secondary-f10" => RunToCursor,
+        "shift-f11" => StepOut,
+        "secondary-shift-d" => ShowDebugger,
+        "secondary-; t" => ShowTests,
+        "secondary-; a" => RunAllTests,
+        "secondary-; c" => RunNearestTest,
+        "secondary-; f" => RunFileTests,
+        "secondary-; e" => RunFailedTests,
+        "secondary-; l" => RepeatTests,
+        "secondary-; v" => CoverTests,
+        "secondary-; d" => DebugNearestTest,
+        "secondary-; s" => StopTests,
         "secondary-shift-v" => ToggleView,
         "secondary-e" => OpenRecentFile,
         "ctrl-`" => ToggleTerminal,
@@ -69,6 +94,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "ctrl-shift-`" => terminal_panel::NewTerminal,
         "ctrl-~" => terminal_panel::NewTerminal,
         "secondary-shift-u" => ShowCompare,
+        "secondary-shift-r" => ShowPulls,
         "secondary-shift-y" => ShowDocker,
         "secondary-k secondary-u" => OpenToolbox,
         "secondary-shift-m" => ShowProblems,
@@ -92,6 +118,27 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         bind!(all, Some("Editor"), "ctrl-shift-[" => Fold, "ctrl-shift-]" => Unfold, "shift-alt-right" => ExpandSelection, "shift-alt-left" => ShrinkSelection);
         bind!(all, Some("EditorPane"), "ctrl-h" => Replace);
     }
+    bind!(all, Some("Debugging"), "f11" => StepInto);
+    bind!(all, Some("DebugPanel"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
+        "right" => explorer::Expand,
+        "left" => explorer::Collapse,
+        "delete" => explorer::DeletePath,
+        "space" => crate::debug::view::ToggleItem,
+        "a" => crate::debug::view::AddWatch,
+    );
+    bind!(all, Some("Debugger"), "escape" => menu::Cancel);
+    bind!(all, Some("Tests"), "escape" => menu::Cancel);
+    bind!(all, Some("TestList"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
+        "right" => explorer::Expand,
+        "left" => explorer::Collapse,
+        "r" => crate::tests::view::RunSelected,
+    );
     bind!(all, Some("EditorPane"),
         "escape" => Escape,
         "secondary-f" => Find,
@@ -192,6 +239,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-shift-j" => JoinLines,
         "shift-alt-i" => CursorsAtLineEnds,
         "shift-f12" => FindReferences,
+        "shift-alt-h" => ShowCallers,
         "f2" => Rename,
         "secondary-." => CodeActions,
         "shift-alt-f" => Format,
@@ -237,6 +285,24 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "down" => menu::SelectNext,
         "enter" => menu::Confirm,
     );
+    bind!(all, Some("PullsPanel"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
+    );
+    for context in ["PullView && !TextInput", "Review"] {
+        bind!(all, Some(context),
+            "up" => menu::SelectPrevious,
+            "down" => menu::SelectNext,
+            "k" => menu::SelectPrevious,
+            "j" => menu::SelectNext,
+            "enter" => menu::Confirm,
+            "n" => pulls::NextFile,
+            "p" => pulls::PreviousFile,
+            "v" => pulls::MarkViewed,
+            "shift-enter" => pulls::CommentOnOld,
+        );
+    }
     bind!(all, Some("Explorer"),
         "up" => menu::SelectPrevious,
         "down" => menu::SelectNext,
@@ -260,6 +326,22 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
             "escape" => menu::Cancel,
         );
     }
+    bind!(all, Some("Conflicts"),
+        "1" => conflicts::KeepCurrent,
+        "2" => conflicts::KeepIncoming,
+        "3" => conflicts::KeepBoth,
+        "4" => conflicts::KeepOriginal,
+        "down" => conflicts::NextConflict,
+        "up" => conflicts::PreviousConflict,
+        "j" => conflicts::NextConflict,
+        "k" => conflicts::PreviousConflict,
+        "s" => conflicts::SuggestMerge,
+        "shift-s" => conflicts::SuggestAllMerges,
+        "e" => conflicts::ShowConflictText,
+        "enter" => conflicts::AcceptMerge,
+        "secondary-z" => conflicts::UndoMerge,
+        "secondary-shift-z" => conflicts::RedoMerge,
+    );
     bind!(all, Some("Form"),
         "secondary-z" => forms::UndoField,
         "secondary-shift-z" => forms::RedoField,
@@ -474,7 +556,7 @@ pub fn import(base: &str, found: &keymaps::Found, cx: &mut App) -> usize {
     count
 }
 
-const ONCE: [&str; 20] = [
+const ONCE: [&str; 21] = [
     "workspace::RunCustom",
     "workspace::ToggleFocusMode",
     "workspace::ToggleTerminal",
@@ -487,6 +569,7 @@ const ONCE: [&str; 20] = [
     "workspace::ShowGit",
     "workspace::ShowApi",
     "workspace::ShowCompare",
+    "workspace::ShowPulls",
     "workspace::ShowDocker",
     "workspace::ToggleView",
     "workspace::ToggleFullScreen",

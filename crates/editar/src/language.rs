@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod extras;
 pub mod impact;
 pub mod lsp;
 pub mod options;

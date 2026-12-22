@@ -94,17 +94,22 @@ impl Workspace {
             return;
         };
         let folders: Vec<_> = others.iter().map(|folder| folder.root.clone()).collect();
-        let paths: Vec<_> = self.items.iter().map(|item| item.path(cx)).collect();
-        let active = paths.iter().take(self.active).flatten().count();
-        let pinned = paths.iter().take(self.pinned).flatten().count();
-        let tabs: Vec<_> = paths.into_iter().flatten().collect();
+        let panes: Vec<_> = (0..=self.panes.others.len())
+            .map(|ix| {
+                let pane = self.shown_pane(ix);
+                let paths: Vec<_> = pane.items.iter().map(|item| item.path(cx)).collect();
+                let active = paths.iter().take(pane.active).flatten().count();
+                let pinned = paths.iter().take(pane.pinned).flatten().count();
+                let tabs: Vec<_> = paths.into_iter().flatten().collect();
+                json!({ "tabs": tabs, "active": active, "pinned": pinned })
+            })
+            .collect();
         let root = first.root.to_string_lossy().into_owned();
         settings::update_state(|state| {
             if !state["sessions"].is_object() {
                 state["sessions"] = json!({});
             }
-            state["sessions"][root] =
-                json!({ "tabs": tabs, "active": active, "pinned": pinned, "folders": folders });
+            state["sessions"][root] = json!({ "panes": panes, "at": self.panes.at, "stacked": self.panes.stacked, "shares": self.panes.shares, "folders": folders });
         });
     }
 
@@ -183,7 +188,11 @@ impl Workspace {
             return;
         };
         let dirty = match &item {
-            Item::Editor(editor) if editor.read(cx).buffer.is_dirty() => Some(editor.clone()),
+            Item::Editor(editor)
+                if editor.read(cx).buffer.is_dirty() && !self.has_twin(editor, cx) =>
+            {
+                Some(editor.clone())
+            }
             _ => None,
         };
         let Some(editor) = dirty else {
@@ -230,7 +239,11 @@ impl Workspace {
 
     pub(super) fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.items.remove(ix);
-        if let Item::Editor(editor) = &item {
+        if let Item::Editor(editor) = &item
+            && self.has_twin(editor, cx)
+        {
+            self.subscriptions.remove(&editor.entity_id());
+        } else if let Item::Editor(editor) = &item {
             editor.read(cx).path.iter().for_each(|path| {
                 self.closed.push(path.clone());
                 self.waiters.remove(path);
@@ -252,7 +265,9 @@ impl Workspace {
             self.active = self.active.saturating_sub(1);
         }
         self.pinned -= (ix < self.pinned) as usize;
-        if self.items.is_empty() {
+        if self.items.is_empty() && self.is_split() {
+            self.drop_pane(window, cx);
+        } else if self.items.is_empty() {
             window.focus(&self.focus);
             self.explorer
                 .update(cx, |explorer, cx| explorer.follow(None, false, cx));
@@ -330,22 +345,26 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tab_bar(&self, pane: panes::Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors;
-        let choice = self.view_choice(cx).map(|(name, on)| {
-            h_flex().flex_none().h_full().px_2().child(
-                SegmentedControl::new("view-choice")
-                    .option(name, None)
-                    .option("Text", None)
-                    .selected(!on as usize)
-                    .size(ButtonSize::Compact)
-                    .on_select(move |ix, window, cx| {
-                        if (ix == 0) != on {
-                            window.dispatch_action(ToggleView.boxed_clone(), cx);
-                        }
-                    }),
-            )
-        });
+        let choice = pane
+            .items
+            .get(pane.active)
+            .and_then(|item| Self::view_choice(item, cx))
+            .map(|(name, on)| {
+                h_flex().flex_none().h_full().px_2().child(
+                    SegmentedControl::new("view-choice")
+                        .option(name, None)
+                        .option("Text", None)
+                        .selected(!on as usize)
+                        .size(ButtonSize::Compact)
+                        .on_select(move |ix, window, cx| {
+                            if (ix == 0) != on {
+                                window.dispatch_action(ToggleView.boxed_clone(), cx);
+                            }
+                        }),
+                )
+            });
         h_flex()
             .flex_none()
             .h(ui::toolbar_height(cx))
@@ -358,7 +377,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.render_tabs(cx))
+                    .child(self.render_tabs(pane, cx))
                     .child(
                         h_flex().flex_none().px_1().child(
                             IconButton::new("new-file", IconName::Plus)
@@ -371,18 +390,33 @@ impl Workspace {
                     ),
             )
             .children(choice)
+            .when(
+                matches!(pane.items.get(pane.active), Some(Item::Editor(_))),
+                |this| {
+                    this.child(
+                        h_flex().flex_none().px_1().child(
+                            IconButton::new("split-editor", IconName::Columns2)
+                                .size(ButtonSize::Compact)
+                                .tooltip_with_action("Split to the right", &SplitEditorRight, cx)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(SplitEditorRight.boxed_clone(), cx)
+                                }),
+                        ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
-    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let titles: Vec<_> = self.items.iter().map(|item| item.title(cx)).collect();
+    pub(super) fn render_tabs(&self, pane: panes::Shown, cx: &mut Context<Self>) -> AnyElement {
+        let titles: Vec<_> = pane.items.iter().map(|item| item.title(cx)).collect();
         let strip = h_flex()
             .id("tab-bar")
             .h_full()
             .overflow_x_scroll()
-            .track_scroll(&self.tabs)
+            .track_scroll(pane.tabs)
             .on_scroll_wheel(cx.listener(|this, _, _, _| this.tab_glide = None))
-            .children(self.items.iter().zip(titles.iter()).enumerate().map(
+            .children(pane.items.iter().zip(titles.iter()).enumerate().map(
                 |(ix, (item, (title, icon, color)))| {
                     let dirty =
                         matches!(item, Item::Editor(editor) if editor.read(cx).buffer.is_dirty());
@@ -408,7 +442,8 @@ impl Workspace {
                         .child(
                             Tab::new(("tab", ix), label)
                                 .icon(*icon, *color)
-                                .active(ix == self.active)
+                                .active(ix == pane.active)
+                                .quiet(!pane.current)
                                 .dirty(dirty)
                                 .worker(
                                     self.pilot_badge(
@@ -421,7 +456,7 @@ impl Workspace {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.activate(ix, window, cx)
                                 }))
-                                .pinned(ix < self.pinned)
+                                .pinned(ix < pane.pinned)
                                 .on_close(cx.listener(move |this, _, window, cx| {
                                     if ix < this.pinned {
                                         this.pin_tab(ix, cx)
@@ -490,6 +525,38 @@ impl Workspace {
                                         Some(IconName::Pin),
                                         run(|this, ix, _, cx| this.pin_tab(ix, cx)),
                                     );
+                                    let menu = menu
+                                        .entry(
+                                            "Split right",
+                                            Some(IconName::Columns2),
+                                            run(|this, ix, window, cx| {
+                                                this.activate(ix, window, cx);
+                                                this.split(false, window, cx)
+                                            }),
+                                        )
+                                        .entry(
+                                            "Split down",
+                                            Some(IconName::PanelBottom),
+                                            run(|this, ix, window, cx| {
+                                                this.activate(ix, window, cx);
+                                                this.split(true, window, cx)
+                                            }),
+                                        );
+                                    let menu = if workspace
+                                        .as_ref()
+                                        .is_some_and(|one| one.read(cx).is_split())
+                                    {
+                                        menu.entry(
+                                            "Move to the next group",
+                                            Some(IconName::ArrowLeftRight),
+                                            run(|this, ix, window, cx| {
+                                                this.activate(ix, window, cx);
+                                                this.send_to_pane(false, window, cx)
+                                            }),
+                                        )
+                                    } else {
+                                        menu
+                                    };
                                     let menu = if ix > first {
                                         menu.entry(
                                             "Move to the start",
@@ -571,14 +638,18 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .child(strip)
-            .child(
-                canvas(
-                    move |_, window, cx| this.update(cx, |this, _| this.glide_tabs(window)).ok(),
-                    |_, _, _, _| {},
+            .when(pane.current, |tabs| {
+                tabs.child(
+                    canvas(
+                        move |_, window, cx| {
+                            this.update(cx, |this, _| this.glide_tabs(window)).ok()
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_0(),
                 )
-                .absolute()
-                .size_0(),
-            )
+            })
             .into_any_element()
     }
 }

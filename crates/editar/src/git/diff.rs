@@ -10,16 +10,26 @@ use gpui::{
 };
 use ropey::Rope;
 use similar::DiffTag;
-use ui::{EmptyState, prelude::*};
+use ui::{
+    EmptyState,
+    menu::{Confirm, SelectNext, SelectPrevious},
+    prelude::*,
+};
 
 use crate::{
     editor::syntax::{Kind, Lang, Syntax},
-    git::{self, Git, GitEvent},
+    git::{
+        self, Git, GitEvent,
+        pulls::{
+            CommentOnOld, MarkViewed, NextFile, PreviousFile, card::ThreadCard, view::PullView,
+        },
+    },
     viewer::markdown::{highlighted, runs},
     workspace::{Target, act},
 };
 
 const CONTEXT: usize = 4;
+const REACH: usize = 3;
 const HIGHLIGHT_LIMIT: usize = 2_000_000;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -47,9 +57,9 @@ impl Side {
     }
 }
 
-struct Line {
-    text: SharedString,
-    runs: Vec<(Range<usize>, Kind)>,
+pub(super) struct Line {
+    pub text: SharedString,
+    pub runs: Vec<(Range<usize>, Kind)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,6 +122,14 @@ pub struct DiffView {
     measured: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    review: Option<Review>,
+    _subscription: Subscription,
+}
+
+struct Review {
+    pull: Entity<PullView>,
+    path: String,
+    at: usize,
     _subscription: Subscription,
 }
 
@@ -123,7 +141,7 @@ impl Focusable for DiffView {
     }
 }
 
-fn lines(text: &str, lang: &'static Lang) -> Vec<Line> {
+pub(super) fn lines(text: &str, lang: &'static Lang) -> Vec<Line> {
     let rope = Rope::from_str(text);
     let kinds = (text.len() < HIGHLIGHT_LIMIT)
         .then(|| Syntax::parse(&rope, lang, None).highlight(&rope, 0..text.len()));
@@ -209,6 +227,7 @@ impl DiffView {
             measured: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
+            review: None,
             _subscription: subscription,
         };
         this.load(true, cx);
@@ -229,6 +248,145 @@ impl DiffView {
             inline: true,
             ..Self::new(title, path, root, left, right, git, cx)
         }
+    }
+
+    pub fn review(&mut self, pull: Entity<PullView>, path: String, cx: &mut Context<Self>) {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.pull == pull)
+        {
+            return;
+        }
+        self.review = Some(Review {
+            _subscription: cx.observe(&pull, |_, _, cx| cx.notify()),
+            pull,
+            path,
+            at: 0,
+        });
+        cx.notify();
+    }
+
+    fn spot(rows: &[Row], ix: usize, left: bool) -> Option<usize> {
+        let near = ix.saturating_sub(REACH)..(ix + REACH + 1).min(rows.len());
+        if !rows[near].iter().any(|row| matches!(row, Row::Pair(..))) {
+            return None;
+        }
+        match (*rows.get(ix)?, left) {
+            (Row::Pair(Some(line), _), true) | (Row::Pair(_, Some(line)), false) => Some(line + 1),
+            (Row::Same(_, line), false) => Some(line + 1),
+            _ => None,
+        }
+    }
+
+    fn move_line(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Ok(loaded) = &self.loaded else {
+            return;
+        };
+        let last = self.shown(loaded).len().saturating_sub(1);
+        if let Some(review) = &mut self.review {
+            review.at = review.at.saturating_add_signed(by).min(last);
+            self.scroll
+                .scroll_to_item(review.at, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    fn comment(&mut self, left: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Ok(loaded), Some(review)) = (&self.loaded, &self.review) else {
+            return;
+        };
+        let rows = self.shown(loaded);
+        let sides = left.map_or(vec![false, true], |left| vec![left]);
+        let Some((left, line)) = sides
+            .into_iter()
+            .find_map(|left| Some((left, Self::spot(&rows, review.at, left)?)))
+        else {
+            return;
+        };
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let (bounds, height) = (list.bounds(), ui::mono_line_height(cx));
+        let across = if self.split && !left { 0.5 } else { 0. };
+        let position = gpui::point(
+            bounds.left() + bounds.size.width * across + px(52.),
+            bounds.top() + list.offset().y + height * (review.at + 1) as f32,
+        );
+        let (pull, path) = (review.pull.clone(), review.path.clone());
+        let card = cx.new(|cx| ThreadCard::new(pull, path, left, line, cx));
+        ui::show_overlay(card, position, gpui::Corner::TopLeft, window, cx);
+    }
+
+    fn step_file(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = &self.review {
+            let path = review.path.clone();
+            review
+                .pull
+                .update(cx, |pull, cx| pull.step(&path, by, window, cx));
+        }
+    }
+
+    fn mark_viewed(&mut self, cx: &mut Context<Self>) {
+        if let Some(review) = &self.review {
+            let path = review.path.clone();
+            review
+                .pull
+                .update(cx, |pull, cx| pull.mark_viewed(path, cx));
+        }
+    }
+
+    fn render_marks(&self, rows: &[Row], ix: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(review) = &self.review else {
+            return Vec::new();
+        };
+        [true, false]
+            .into_iter()
+            .filter_map(|left| {
+                let line = match (rows[ix], left) {
+                    (Row::Pair(Some(line), _) | Row::Same(line, _), true)
+                    | (Row::Pair(_, Some(line)) | Row::Same(_, line), false) => line + 1,
+                    _ => return None,
+                };
+                let mark = review.pull.read(cx).mark_at(&review.path, left, line);
+                if mark.is_none() {
+                    Self::spot(rows, ix, left)?;
+                }
+                Some(
+                    h_flex()
+                        .id(("diff-comment", ix * 2 + left as usize))
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(relative(if self.split && !left { 0.5 } else { 0. }))
+                        .when(self.split && !left, |this| this.ml(px(-20.)))
+                        .px_1()
+                        .rounded_sm()
+                        .font_ui(cx)
+                        .cursor_pointer()
+                        .bg(cx.theme().colors.element_selected)
+                        .when(mark.is_none(), |this| {
+                            this.opacity(0.)
+                                .group_hover("diff-row", |style| style.opacity(1.))
+                        })
+                        .child(
+                            Icon::new(if mark.is_some() {
+                                IconName::MessageSquare
+                            } else {
+                                IconName::Plus
+                            })
+                            .size(IconSize::XSmall)
+                            .color(mark.unwrap_or(Color::Muted)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(review) = &mut this.review {
+                                review.at = ix;
+                            }
+                            this.comment(Some(left), window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                )
+            })
+            .collect()
     }
 
     fn load(&mut self, first: bool, cx: &mut Context<Self>) {
@@ -272,6 +430,12 @@ impl DiffView {
                 });
                 if !expanded {
                     this.loaded = loaded.map_err(Into::into);
+                }
+                if let (Ok(loaded), Some(review)) = (&this.loaded, &mut this.review) {
+                    let mut rows = loaded.rows.iter();
+                    review.at = rows
+                        .position(|row| matches!(row, Row::Pair(..)))
+                        .unwrap_or(0);
                 }
                 if first {
                     this.step(true, cx);
@@ -598,6 +762,7 @@ impl DiffView {
         let colors = cx.theme().colors;
         let height = ui::mono_line_height(cx);
         let first = range.start;
+        let here = self.review.as_ref().map(|review| review.at);
         rows[range]
             .iter()
             .enumerate()
@@ -670,7 +835,18 @@ impl DiffView {
                     .relative()
                     .w_full()
                     .h(height)
+                    .group("diff-row")
                     .child(body)
+                    .when(here == Some(first + at), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_y_1()
+                                .border_color(colors.accent),
+                        )
+                    })
+                    .children(self.render_marks(rows, first + at, cx))
                     .children(actions)
                     .into_any_element()
             })
@@ -693,6 +869,10 @@ impl Render for DiffView {
             .flatten();
         let colors = cx.theme().colors;
         let path = self.path.clone();
+        let viewed = self
+            .review
+            .as_ref()
+            .map(|review| review.pull.read(cx).is_viewed(&review.path));
         let rows = self.loaded.as_ref().map(|loaded| self.shown(loaded));
         let (added, removed) = rows.as_ref().map_or((0, 0), |rows| {
             let count = |pick: fn(&Row) -> bool| rows.iter().filter(|row| pick(row)).count();
@@ -705,6 +885,26 @@ impl Render for DiffView {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .when(self.review.is_some(), |this| {
+                this.key_context("Review")
+                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_line(1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &SelectPrevious, _, cx| this.move_line(-1, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &Confirm, window, cx| this.comment(None, window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &CommentOnOld, window, cx| {
+                        this.comment(Some(true), window, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &NextFile, window, cx| this.step_file(1, window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
+                        this.step_file(-1, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &MarkViewed, _, cx| this.mark_viewed(cx)))
+            })
             .bg(colors.editor)
             .child(
                 h_flex()
@@ -735,6 +935,22 @@ impl Render for DiffView {
                             .mono(),
                     )
                     .child(div().flex_1())
+                    .children(viewed.map(|viewed| {
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Checkbox::new("review-viewed", viewed)
+                                    .label("Viewed")
+                                    .on_click(cx.listener(|this, _, _, cx| this.mark_viewed(cx))),
+                            )
+                            .child(
+                                Button::new("review-next", "Next file")
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.step_file(1, window, cx)
+                                    })),
+                            )
+                    }))
                     .child(
                         IconButton::new("diff-previous", IconName::ArrowUp)
                             .size(ButtonSize::Compact)

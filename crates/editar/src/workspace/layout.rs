@@ -2,19 +2,42 @@ use super::*;
 
 impl Workspace {
     pub fn show_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bottom && self.on_problems {
+        if self.bottom && self.dock == Dock::Problems {
             return self.hide_terminal(window, cx);
         }
         self.bottom = true;
-        self.on_problems = true;
+        self.dock = Dock::Problems;
         self.modal = None;
         window.focus(&self.problems.focus_handle(cx));
         cx.notify();
     }
 
+    pub(super) fn show_debugger(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bottom && self.dock == Dock::Debug {
+            return self.hide_terminal(window, cx);
+        }
+        self.bottom = true;
+        self.dock = Dock::Debug;
+        self.modal = None;
+        window.focus(&self.debugger.focus_handle(cx));
+        cx.notify();
+    }
+
+    pub(super) fn show_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bottom && self.dock == Dock::Tests {
+            return self.hide_terminal(window, cx);
+        }
+        self.bottom = true;
+        self.dock = Dock::Tests;
+        self.modal = None;
+        self.tests.update(cx, |tests, cx| tests.look(cx));
+        window.focus(&self.tests.focus_handle(cx));
+        cx.notify();
+    }
+
     pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = true;
-        self.on_problems = false;
+        self.dock = Dock::Terminal;
         self.modal = None;
         self.terminals.update(cx, |terminals, cx| {
             if terminals.is_empty() {
@@ -41,7 +64,7 @@ impl Workspace {
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bottom
-            && !self.on_problems
+            && self.dock == Dock::Terminal
             && self.terminals.focus_handle(cx).contains_focused(window, cx)
         {
             self.hide_terminal(window, cx);
@@ -79,6 +102,14 @@ impl Workspace {
                 view.visible = false
             }
         });
+        let pulls = on(Panel::Pulls);
+        self.pulls.update(cx, |view, cx| {
+            if pulls {
+                view.show(cx)
+            } else {
+                view.visible = false
+            }
+        });
         self.docker.update(cx, |view, cx| {
             if docker {
                 view.show(cx)
@@ -105,6 +136,7 @@ impl Workspace {
             Panel::Git => self.git_panel.focus_handle(cx),
             Panel::Api => self.api_panel.focus_handle(cx),
             Panel::Compare => self.compare.focus_handle(cx),
+            Panel::Pulls => self.pulls.focus_handle(cx),
             Panel::Docker => self.docker.focus_handle(cx),
         }
     }

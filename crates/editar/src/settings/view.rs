@@ -663,6 +663,24 @@ impl SettingsView {
             ],
             Section::Editor => vec![
                 toggle(
+                    &["inlay_hints"],
+                    "Inlay hints",
+                    "Types and parameter names inside the code, when the language server knows them.",
+                    cx,
+                ),
+                toggle(
+                    &["inline_values"],
+                    "Values while debugging",
+                    "The value of each variable next to the code while a program is paused.",
+                    cx,
+                ),
+                toggle(
+                    &["semantic_colors"],
+                    "Precise colors",
+                    "The language server tells types, functions and constants apart.",
+                    cx,
+                ),
+                toggle(
                     &["sticky_scroll"],
                     "Sticky scroll",
                     "Keeps the class, method or block you are in at the top.",
@@ -1021,7 +1039,7 @@ impl SettingsView {
                 );
                 update.detail = updates.describe().into();
                 #[cfg(unix)]
-                let command = crate::os::on_path("editar").is_none().then(|| {
+                let command = (!ui::DEV && crate::os::on_path("editar").is_none()).then(|| {
                     row(
                         &["command", "terminal", "cli"],
                         "The editar command",
@@ -1061,7 +1079,7 @@ impl SettingsView {
                     row(
                         &["version"],
                         "Version",
-                        "EditAR",
+                        ui::NAME,
                         Label::new(env!("CARGO_PKG_VERSION"))
                             .mono()
                             .into_any_element(),
@@ -1318,7 +1336,7 @@ impl SettingsView {
             Row { keys: &["proactive_ideas"], label: "Warn about real bugs".into(), detail: "Now and then it reviews what you just saved, and only speaks if it is sure.".into(), control: Switch::new("proactive_ideas", settings::flag("proactive_ideas", cx)).on_click(|_, _, cx| settings::toggle("proactive_ideas", cx)).into_any_element(), stacked: false },
             Row { keys: &["proactive_limit"], label: "Most times per hour".into(), detail: "How often it can start on its own.".into(), control: number("proactive_limit", vec![3, 6, 12, 30, 60], "", cx), stacked: false },
         ]);
-        let switches: [(&'static [&'static str; 1], &'static str, &'static str); 5] = [
+        let switches: [(&'static [&'static str; 1], &'static str, &'static str); 6] = [
             (
                 &["agent_tools"],
                 "Let the agent use EditAR",
@@ -1343,6 +1361,11 @@ impl SettingsView {
                 &["agent_notify"],
                 "Notices",
                 "Tells you when it finishes or needs approval and the panel is hidden.",
+            ),
+            (
+                &["agent_summary"],
+                "Summary next to the chat",
+                "At full width, shows the project, the plan, the changes and the previous chats.",
             ),
         ];
         rows.extend(switches.into_iter().map(|(keys, label, detail)| {

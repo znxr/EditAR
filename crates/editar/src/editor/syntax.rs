@@ -1,9 +1,11 @@
 use std::{
+    collections::HashSet,
     ops::Range,
     path::Path,
     sync::{OnceLock, RwLock},
 };
 
+use regex::Regex;
 use ropey::Rope;
 use tree_sitter::{
     Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, TextProvider, Tree,
@@ -32,20 +34,21 @@ pub enum Kind {
 impl Kind {
     fn from_capture(name: &str) -> Option<Self> {
         Some(match name.split('.').next().unwrap_or(name) {
-            "keyword" | "tag" | "include" | "conditional" | "repeat" => Self::Keyword,
+            "keyword" | "tag" | "include" | "conditional" | "repeat" | "exception" | "preproc"
+            | "storageclass" | "import" => Self::Keyword,
             "function" | "method" => Self::Function,
             "type" | "constructor" | "attribute" | "module" | "namespace" => Self::Type,
             "string" | "character" => Self::String,
             "number" | "float" => Self::Number,
             "comment" => Self::Comment,
-            "operator" | "property" | "label" => Self::Operator,
+            "operator" | "property" | "label" | "field" => Self::Operator,
             "punctuation" | "delimiter" => Self::Punctuation,
             "constant" | "boolean" | "escape" => Self::Constant,
             "variable" if name == "variable.builtin" => Self::Constant,
             "text" if name == "text.title" => Self::Keyword,
             "text" if name == "text.literal" => Self::String,
             "text" => Self::Operator,
-            "variable" | "embedded" | "none" => Self::Plain,
+            "variable" | "embedded" | "none" | "parameter" => Self::Plain,
             _ => return None,
         })
     }
@@ -80,6 +83,14 @@ impl Kind {
     }
 }
 
+struct Words {
+    block: &'static str,
+    quotes: &'static str,
+    fold: bool,
+    list: &'static str,
+    compiled: OnceLock<(Regex, HashSet<&'static str>)>,
+}
+
 type Compiled = (Language, Query, Vec<Option<Kind>>);
 
 pub struct Lang {
@@ -89,15 +100,22 @@ pub struct Lang {
     pub comment: (&'static str, &'static str),
     grammar: Option<fn() -> Language>,
     queries: &'static [&'static str],
+    words: Option<Words>,
     compiled: OnceLock<Option<Compiled>>,
 }
 
 macro_rules! lang {
     ($name:literal, $id:literal, [$($file:literal),*], $open:literal, $close:literal) => {
-        Lang { name: $name, id: $id, files: &[$($file),*], comment: ($open, $close), grammar: None, queries: &[], compiled: OnceLock::new() }
+        Lang { name: $name, id: $id, files: &[$($file),*], comment: ($open, $close), grammar: None, queries: &[], words: None, compiled: OnceLock::new() }
     };
     ($name:literal, $id:literal, [$($file:literal),*], $open:literal, $close:literal, $grammar:expr, [$($query:expr),*]) => {
-        Lang { name: $name, id: $id, files: &[$($file),*], comment: ($open, $close), grammar: Some(|| $grammar.into()), queries: &[$($query),*], compiled: OnceLock::new() }
+        Lang { name: $name, id: $id, files: &[$($file),*], comment: ($open, $close), grammar: Some(|| $grammar.into()), queries: &[$($query),*], words: None, compiled: OnceLock::new() }
+    };
+    ($name:literal, $id:literal, [$($file:literal),*], $open:literal, $close:literal, $block:literal, $quotes:literal, $fold:literal, $list:literal) => {
+        Lang {
+            words: Some(Words { block: $block, quotes: $quotes, fold: $fold, list: $list, compiled: OnceLock::new() }),
+            name: $name, id: $id, files: &[$($file),*], comment: ($open, $close), grammar: None, queries: &[], compiled: OnceLock::new(),
+        }
     };
 }
 
@@ -118,7 +136,7 @@ static BLADE: Lang = lang!("Blade", "blade", [".blade.php"], "{{--", "--}}");
 static HTML: Lang = lang!(
     "HTML",
     "html",
-    [".html", ".htm", ".svg", ".xml"],
+    [".html", ".htm", ".svg"],
     "<!--",
     "-->",
     tree_sitter_html::LANGUAGE,
@@ -152,7 +170,7 @@ static PHP: Lang = lang!(
     [tree_sitter_php::HIGHLIGHTS_QUERY]
 );
 
-static OTHERS: [Lang; 41] = [
+static OTHERS: [Lang; 90] = [
     lang!(
         "Vue",
         "vue",
@@ -320,42 +338,767 @@ static OTHERS: [Lang; 41] = [
     lang!(
         "C",
         "c",
-        [".c", ".h"],
+        [".c"],
         "//",
         "",
         tree_sitter_c::LANGUAGE,
         [tree_sitter_c::HIGHLIGHT_QUERY]
     ),
-    lang!("SQL", "sql", [".sql"], "--", ""),
+    lang!(
+        "C++",
+        "cpp",
+        [
+            ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h", ".ipp", ".ino", ".cu"
+        ],
+        "//",
+        "",
+        tree_sitter_cpp::LANGUAGE,
+        [
+            tree_sitter_c::HIGHLIGHT_QUERY,
+            tree_sitter_cpp::HIGHLIGHT_QUERY
+        ]
+    ),
+    lang!(
+        "C#",
+        "csharp",
+        [".cs", ".csx"],
+        "//",
+        "",
+        tree_sitter_c_sharp::LANGUAGE,
+        [tree_sitter_c_sharp::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Ruby",
+        "ruby",
+        [
+            ".rb",
+            ".rake",
+            ".gemspec",
+            ".ru",
+            "Gemfile",
+            "Rakefile",
+            "Podfile",
+            "Vagrantfile"
+        ],
+        "#",
+        "",
+        tree_sitter_ruby::LANGUAGE,
+        [tree_sitter_ruby::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Lua",
+        "lua",
+        [".lua", ".luau", ".rockspec"],
+        "--",
+        "",
+        tree_sitter_lua::LANGUAGE,
+        [tree_sitter_lua::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Kotlin",
+        "kotlin",
+        [".kt", ".kts"],
+        "//",
+        "",
+        tree_sitter_kotlin_ng::LANGUAGE,
+        [include_str!("queries/kotlin.scm")]
+    ),
+    lang!(
+        "Swift",
+        "swift",
+        [".swift"],
+        "//",
+        "",
+        tree_sitter_swift::LANGUAGE,
+        [tree_sitter_swift::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Dart",
+        "dart",
+        [".dart"],
+        "//",
+        "",
+        tree_sitter_dart::LANGUAGE,
+        [tree_sitter_dart::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Elixir",
+        "elixir",
+        [".ex", ".exs"],
+        "#",
+        "",
+        tree_sitter_elixir::LANGUAGE,
+        [tree_sitter_elixir::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Erlang",
+        "erlang",
+        [".erl", ".hrl"],
+        "%",
+        "",
+        tree_sitter_erlang::LANGUAGE,
+        [tree_sitter_erlang::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Zig",
+        "zig",
+        [".zig", ".zon"],
+        "//",
+        "",
+        tree_sitter_zig::LANGUAGE,
+        [tree_sitter_zig::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Odin",
+        "odin",
+        [".odin"],
+        "//",
+        "",
+        tree_sitter_odin::LANGUAGE,
+        [tree_sitter_odin::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Haskell",
+        "haskell",
+        [".hs"],
+        "--",
+        "",
+        tree_sitter_haskell::LANGUAGE,
+        [tree_sitter_haskell::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Scala",
+        "scala",
+        [".scala", ".sc", ".sbt"],
+        "//",
+        "",
+        tree_sitter_scala::LANGUAGE,
+        [tree_sitter_scala::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Groovy",
+        "groovy",
+        [".groovy", ".gradle", "Jenkinsfile"],
+        "//",
+        "",
+        tree_sitter_groovy::LANGUAGE,
+        [include_str!("queries/groovy.scm")]
+    ),
+    lang!(
+        "Clojure",
+        "clojure",
+        [".clj", ".cljs", ".cljc", ".edn"],
+        "; ",
+        "",
+        tree_sitter_clojure_orchard::LANGUAGE,
+        [tree_sitter_clojure_orchard::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Perl",
+        "perl",
+        [".pl", ".pm"],
+        "#",
+        "",
+        ts_parser_perl::LANGUAGE,
+        [ts_parser_perl::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "R",
+        "r",
+        [".r", ".R"],
+        "#",
+        "",
+        tree_sitter_r::LANGUAGE,
+        [tree_sitter_r::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "PowerShell",
+        "powershell",
+        [".ps1", ".psm1", ".psd1"],
+        "#",
+        "",
+        tree_sitter_powershell::LANGUAGE,
+        [tree_sitter_powershell::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Solidity",
+        "solidity",
+        [".sol"],
+        "//",
+        "",
+        tree_sitter_solidity::LANGUAGE,
+        [tree_sitter_solidity::HIGHLIGHT_QUERY]
+    ),
+    lang!(
+        "GDScript",
+        "gdscript",
+        [".gd"],
+        "#",
+        "",
+        tree_sitter_gdscript::LANGUAGE,
+        [include_str!("queries/gdscript.scm")]
+    ),
     lang!(
         "Dockerfile",
         "dockerfile",
-        ["Dockerfile", ".dockerfile"],
+        ["Dockerfile", ".dockerfile", "Containerfile"],
         "#",
+        "",
+        tree_sitter_containerfile::LANGUAGE,
+        [tree_sitter_containerfile::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Makefile",
+        "makefile",
+        ["Makefile", "makefile", ".mk"],
+        "#",
+        "",
+        tree_sitter_make::LANGUAGE,
+        [tree_sitter_make::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "CMake",
+        "cmake",
+        ["CMakeLists.txt", ".cmake"],
+        "#",
+        "",
+        tree_sitter_cmake::LANGUAGE,
+        [tree_sitter_cmake::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Terraform",
+        "terraform",
+        [".tf", ".tfvars", ".hcl"],
+        "#",
+        "",
+        tree_sitter_hcl::LANGUAGE,
+        [include_str!("queries/hcl.scm")]
+    ),
+    lang!(
+        "Nix",
+        "nix",
+        [".nix"],
+        "#",
+        "",
+        tree_sitter_nix::LANGUAGE,
+        [tree_sitter_nix::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "GraphQL",
+        "graphql",
+        [".graphql", ".gql"],
+        "#",
+        "",
+        tree_sitter_graphql::LANGUAGE,
+        [include_str!("queries/graphql.scm")]
+    ),
+    lang!(
+        "Prisma",
+        "prisma",
+        [".prisma"],
+        "//",
+        "",
+        tree_sitter_prisma_io::LANGUAGE,
+        [include_str!("queries/prisma.scm")]
+    ),
+    lang!(
+        "Protobuf",
+        "proto",
+        [".proto"],
+        "//",
+        "",
+        tree_sitter_proto::LANGUAGE,
+        [tree_sitter_proto::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "INI",
+        "ini",
+        [
+            ".ini",
+            ".conf",
+            ".cfg",
+            ".properties",
+            ".editorconfig",
+            ".gitconfig",
+            ".desktop",
+            ".service"
+        ],
+        "#",
+        "",
+        tree_sitter_ini::LANGUAGE,
+        [tree_sitter_ini::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "XML",
+        "xml",
+        [
+            ".xml", ".xsd", ".xsl", ".xslt", ".plist", ".xaml", ".csproj", ".fsproj", ".vbproj",
+            ".props", ".resx"
+        ],
+        "<!--",
+        "-->",
+        tree_sitter_xml::LANGUAGE_XML,
+        [tree_sitter_xml::XML_HIGHLIGHT_QUERY]
+    ),
+    lang!(
+        "Astro",
+        "astro",
+        [".astro"],
+        "<!--",
+        "-->",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Twig",
+        "twig",
+        [".twig", ".jinja", ".jinja2", ".j2"],
+        "{#",
+        "#}",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Handlebars",
+        "handlebars",
+        [".hbs", ".handlebars", ".mustache"],
+        "{{!--",
+        "--}}",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "EJS",
+        "ejs",
+        [".ejs"],
+        "<%#",
+        "%>",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "ERB",
+        "erb",
+        [".erb"],
+        "<%#",
+        "%>",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "Razor",
+        "razor",
+        [".cshtml", ".razor"],
+        "@*",
+        "*@",
+        tree_sitter_html::LANGUAGE,
+        [tree_sitter_html::HIGHLIGHTS_QUERY]
+    ),
+    lang!(
+        "SQL",
+        "sql",
+        [".sql", ".psql", ".pgsql"],
+        "--",
+        "",
+        "/* */",
+        "'\"`",
+        true,
+        "select from where insert into values update set delete create table view index unique primary key foreign references constraint default not null and or in is like ilike between exists case when then else end as on join inner left right full outer cross natural using group by order having limit offset fetch union all distinct alter add drop column rename to truncate begin commit rollback transaction savepoint grant revoke trigger function procedure returns return declare if elsif loop while for each row before after execute with recursive materialized schema database use show explain analyze cascade restrict check asc desc nulls first last over partition window rows range int integer bigint smallint tinyint serial bigserial numeric decimal real float double precision char varchar nvarchar text boolean bool date time timestamp timestamptz datetime interval json jsonb uuid blob bytea enum array true false auto_increment engine charset collate language replace temporary temp conflict do nothing returning call go exec top print cast"
+    ),
+    lang!(
+        "LaTeX",
+        "latex",
+        [".tex", ".bib", ".sty", ".cls"],
+        "%",
+        "",
+        "",
+        "",
+        false,
         ""
     ),
-    lang!("Ruby", "ruby", [".rb"], "#", ""),
-    lang!("C++", "cpp", [".cpp", ".cc", ".hpp", ".cxx"], "//", ""),
-    lang!("C#", "csharp", [".cs"], "//", ""),
-    lang!("Lua", "lua", [".lua"], "--", ""),
-    lang!("Kotlin", "kotlin", [".kt", ".kts"], "//", ""),
-    lang!("Swift", "swift", [".swift"], "//", ""),
-    lang!("Dart", "dart", [".dart"], "//", ""),
-    lang!("Elixir", "elixir", [".ex", ".exs"], "#", ""),
-    lang!("Zig", "zig", [".zig"], "//", ""),
-    lang!("Haskell", "haskell", [".hs"], "--", ""),
-    lang!("Scala", "scala", [".scala"], "//", ""),
-    lang!("Perl", "perl", [".pl", ".pm"], "#", ""),
-    lang!("R", "r", [".r", ".R"], "#", ""),
-    lang!("Terraform", "terraform", [".tf", ".tfvars"], "#", ""),
-    lang!("GraphQL", "graphql", [".graphql", ".gql"], "#", ""),
-    lang!("Prisma", "prisma", [".prisma"], "//", ""),
-    lang!("Protobuf", "proto", [".proto"], "//", ""),
-    lang!("Nix", "nix", [".nix"], "#", ""),
-    lang!("LaTeX", "latex", [".tex", ".bib"], "%", ""),
-    lang!("Astro", "astro", [".astro"], "//", ""),
-    lang!("Makefile", "makefile", ["Makefile", ".mk"], "#", ""),
-    lang!("HTTP", "http", [".http", ".rest"], "#", ""),
+    lang!(
+        "Julia",
+        "julia",
+        [".jl"],
+        "#",
+        "",
+        "#= =#",
+        "\"`",
+        false,
+        "abstract baremodule begin break catch const continue do else elseif end export finally for function global if import in isa let local macro module mutable primitive quote return struct try type using where while true false nothing missing"
+    ),
+    lang!(
+        "OCaml",
+        "ocaml",
+        [".ml", ".mli", ".mll", ".mly"],
+        "(*",
+        "*)",
+        "",
+        "\"",
+        false,
+        "and as assert begin class constraint do done downto else end exception external false for fun function functor if in include inherit initializer lazy let match method module mutable new nonrec object of open or private rec sig struct then to true try type val virtual when while with"
+    ),
+    lang!(
+        "F#",
+        "fsharp",
+        [".fs", ".fsi", ".fsx"],
+        "//",
+        "",
+        "(* *)",
+        "\"",
+        false,
+        "and as assert begin class constraint do done downto else end exception external false for fun function functor if in include inherit initializer lazy let match method module mutable new nonrec object of open or private rec sig struct then to true try type val virtual when while with abstract default delegate elif extern finally global inline interface internal member namespace null override public return static upcast use void yield async task"
+    ),
+    lang!(
+        "Objective-C",
+        "objective-c",
+        [".m", ".mm"],
+        "//",
+        "",
+        "/* */",
+        "'\"",
+        false,
+        "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false id self super nil Nil NULL YES NO BOOL instancetype nonatomic strong weak copy assign readonly readwrite atomic nullable nonnull in"
+    ),
+    lang!(
+        "GLSL",
+        "glsl",
+        [
+            ".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese"
+        ],
+        "//",
+        "",
+        "/* */",
+        "\"",
+        false,
+        "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false in out inout uniform varying attribute layout precision highp mediump lowp discard vec2 vec3 vec4 ivec2 ivec3 ivec4 mat2 mat3 mat4 sampler2D samplerCube buffer shared"
+    ),
+    lang!(
+        "HLSL",
+        "hlsl",
+        [".hlsl", ".fx", ".cginc", ".compute", ".shader"],
+        "//",
+        "",
+        "/* */",
+        "\"",
+        false,
+        "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false in out inout uniform cbuffer register discard float2 float3 float4 float3x3 float4x4 half half2 half3 half4 int2 int3 int4 uint uint2 uint3 uint4 matrix Texture2D SamplerState groupshared"
+    ),
+    lang!(
+        "WGSL",
+        "wgsl",
+        [".wgsl"],
+        "//",
+        "",
+        "/* */",
+        "\"",
+        false,
+        "alias break case const const_assert continue continuing default diagnostic discard else enable fn for if let loop override requires return struct switch var while true false bool f16 f32 i32 u32 vec2 vec3 vec4 vec2f vec3f vec4f mat2x2 mat3x3 mat4x4 array atomic ptr sampler texture_2d"
+    ),
+    lang!(
+        "Fortran",
+        "fortran",
+        [".f90", ".f95", ".f03", ".f08", ".f", ".for"],
+        "!",
+        "",
+        "",
+        "'\"",
+        true,
+        "program end module use implicit none integer real complex logical character parameter dimension allocatable allocate deallocate pointer target intent in out inout subroutine function call return contains interface type class procedure do while if then else elseif endif enddo select case default where forall exit cycle stop print read write open close format result pure elemental recursive only public private save data"
+    ),
+    lang!(
+        "Pascal",
+        "pascal",
+        [".pas", ".pp", ".dpr", ".lpr"],
+        "//",
+        "",
+        "{ }",
+        "'",
+        true,
+        "program unit uses interface implementation initialization finalization begin end var const type array of record class object inherited constructor destructor procedure function property read write if then else case for to downto do while repeat until with try except finally raise nil not and or xor div mod in is as private protected public published virtual override string integer boolean real char true false"
+    ),
+    lang!(
+        "Ada",
+        "ada",
+        [".adb", ".ads"],
+        "--",
+        "",
+        "",
+        "\"",
+        true,
+        "abort abs accept access all and array at begin body case constant declare delay delta digits do else elsif end entry exception exit for function generic goto if in is limited loop mod new not null of or others out package pragma private procedure protected raise range record rem renames return reverse select separate subtype task terminate then type until use when while with xor"
+    ),
+    lang!(
+        "Nim",
+        "nim",
+        [".nim", ".nims", ".nimble"],
+        "#",
+        "",
+        "#[ ]#",
+        "\"",
+        false,
+        "addr and as asm bind block break case cast concept const continue converter defer discard distinct div do elif else end enum except export finally for from func if import in include interface is isnot iterator let macro method mixin mod nil not notin object of or out proc ptr raise ref return shl shr static template try tuple type using var when while xor yield true false int float string bool seq echo"
+    ),
+    lang!(
+        "D",
+        "d",
+        [".d", ".di"],
+        "//",
+        "",
+        "/* */",
+        "'\"`",
+        false,
+        "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false abstract alias align asm assert body cast catch class debug delegate delete deprecated export final finally foreach foreach_reverse function immutable import in interface invariant is lazy mixin module new nothrow null out override package private protected public pure ref scope shared super synchronized template this throw try typeof uint ulong unittest version with string"
+    ),
+    lang!(
+        "Crystal",
+        "crystal",
+        [".cr"],
+        "#",
+        "",
+        "",
+        "\"`",
+        false,
+        "abstract alias annotation as asm begin break case class def do else elsif end ensure enum extend false for fun if in include instance_sizeof lib macro module next nil of out pointerof private protected require rescue return select self sizeof struct super then true type typeof uninitialized union unless until verbatim when while with yield property getter setter"
+    ),
+    lang!(
+        "V",
+        "v",
+        [".v", ".vsh"],
+        "//",
+        "",
+        "/* */",
+        "'\"`",
+        false,
+        "as asm assert atomic break const continue defer else enum false fn for global go goto if import in interface is isreftype lock match module mut none or pub return rlock select shared sizeof spawn static struct true type typeof union unsafe volatile int string bool f32 f64 i64 u8 u16 u32 u64"
+    ),
+    lang!(
+        "Verilog",
+        "verilog",
+        [".sv", ".svh", ".vh"],
+        "//",
+        "",
+        "/* */",
+        "\"",
+        false,
+        "module endmodule input output inout wire reg logic assign always always_ff always_comb always_latch initial begin end if else case casez casex endcase default for while repeat forever function endfunction task endtask parameter localparam generate endgenerate genvar posedge negedge integer real time signed unsigned typedef struct enum packed interface endinterface modport class endclass package endpackage import export return int bit byte"
+    ),
+    lang!(
+        "VHDL",
+        "vhdl",
+        [".vhd", ".vhdl"],
+        "--",
+        "",
+        "",
+        "\"",
+        true,
+        "library use entity is port generic in out inout buffer end architecture of signal variable constant type subtype array record begin process if then elsif else case when others for loop generate while wait until after component map function procedure return package body and or not xor nand nor rising_edge falling_edge std_logic std_logic_vector integer boolean downto to"
+    ),
+    lang!(
+        "Assembly",
+        "asm",
+        [".asm", ".s", ".S", ".nasm"],
+        ";",
+        "",
+        "/* */",
+        "'\"",
+        true,
+        "mov movq movl lea push pop add sub mul imul div idiv inc dec neg not and or xor shl shr sar cmp test jmp je jne jz jnz jg jge jl jle ja jb call ret syscall int nop section segment global extern db dw dd dq resb resw resd resq equ byte word dword qword ptr ldr str b bl bx beq bne svc rax rbx rcx rdx rsi rdi rsp rbp r8 r9 r10 r11 r12 r13 r14 r15 eax ebx ecx edx esi edi esp ebp"
+    ),
+    lang!(
+        "Visual Basic",
+        "vb",
+        [".vb", ".vbs", ".bas"],
+        "'",
+        "",
+        "",
+        "\"",
+        true,
+        "addhandler and andalso as boolean byref byval call case catch class const date decimal dim do double each else elseif end enum event exit false finally for friend function get handles if implements imports in inherits integer interface is isnot let lib like long loop me mod module mustinherit mustoverride mybase namespace new next not nothing object of on option optional or orelse overloads overridable overrides partial private property protected public raiseevent readonly redim rem return select set shared single static step stop string structure sub then throw to true try until using wend when while with xor"
+    ),
+    lang!(
+        "Batch",
+        "bat",
+        [".bat", ".cmd"],
+        "::",
+        "",
+        "",
+        "\"",
+        true,
+        "rem echo set setlocal endlocal enabledelayedexpansion if else exist not defined errorlevel equ neq lss leq gtr geq for in do goto call exit off on pause shift start cd copy del move mkdir rmdir ren type cls title"
+    ),
+    lang!(
+        "Fish",
+        "fish",
+        [".fish"],
+        "#",
+        "",
+        "",
+        "'\"",
+        false,
+        "and begin break builtin case command continue else end exec false for function if in not or return set source status string switch test true while abbr alias bind echo eval read"
+    ),
+    lang!(
+        "Tcl",
+        "tcl",
+        [".tcl"],
+        "#",
+        "",
+        "",
+        "\"",
+        false,
+        "after append array break catch close continue default else elseif error eval exec exit expr file for foreach format global if incr info lappend lindex list llength namespace open package proc puts regexp regsub rename return set source split string switch then throw try unset uplevel upvar variable while"
+    ),
+    lang!(
+        "Lisp",
+        "lisp",
+        [".lisp", ".lsp", ".cl", ".el", ".scm", ".ss", ".rkt"],
+        ";",
+        "",
+        "#| |#",
+        "\"",
+        false,
+        "and begin case cond define defconstant defmacro defparameter defstruct defun defvar defclass defmethod defgeneric defpackage do dolist dotimes else flet format if in-package lambda let let* letrec loop nil not or progn provide quote require return set! setf setq struct t unless values when"
+    ),
+    lang!(
+        "Elm",
+        "elm",
+        [".elm"],
+        "--",
+        "",
+        "{- -}",
+        "\"",
+        false,
+        "alias as case else exposing if import in infix let module of port then type where"
+    ),
+    lang!(
+        "Gleam",
+        "gleam",
+        [".gleam"],
+        "//",
+        "",
+        "",
+        "\"",
+        false,
+        "as assert auto case const delegate derive echo else fn if implement import let macro opaque panic pub test todo type use"
+    ),
+    lang!(
+        "Haxe",
+        "haxe",
+        [".hx"],
+        "//",
+        "",
+        "/* */",
+        "'\"",
+        false,
+        "abstract break case cast catch class continue default do dynamic else enum extends extern false final for function if implements import in inline interface macro new null operator overload override package private public return static super switch this throw trace true try typedef untyped using var while"
+    ),
+    lang!(
+        "CoffeeScript",
+        "coffeescript",
+        [".coffee"],
+        "#",
+        "",
+        "### ###",
+        "'\"`",
+        false,
+        "and break by catch class continue delete do else extends false finally for if in instanceof is isnt loop new no not null of off on or return super switch then this throw true try typeof undefined unless until when while yes yield async await import export from"
+    ),
+    lang!(
+        "Vim script",
+        "viml",
+        [".vim", ".vimrc"],
+        "\"",
+        "",
+        "",
+        "'",
+        false,
+        "augroup autocmd break call catch command const continue echo echom else elseif endfor endfunction endif endtry endwhile execute filetype finally for function highlight if in inoremap let map nmap nnoremap noremap normal on off return set setlocal silent source syntax try unlet vmap vnoremap while"
+    ),
+    lang!(
+        "Just",
+        "just",
+        [".just", "justfile", "Justfile"],
+        "#",
+        "",
+        "",
+        "'\"`",
+        false,
+        "alias export if else import mod set true false"
+    ),
+    lang!(
+        "HTTP",
+        "http",
+        [".http", ".rest"],
+        "#",
+        "",
+        "",
+        "\"",
+        false,
+        "GET POST PUT PATCH DELETE HEAD OPTIONS TRACE CONNECT HTTP"
+    ),
+    lang!(
+        "Diff",
+        "diff",
+        [".diff", ".patch"],
+        "#",
+        "",
+        tree_sitter_diff::LANGUAGE,
+        [include_str!("queries/diff.scm")]
+    ),
+    lang!(
+        "reStructuredText",
+        "restructuredtext",
+        [".rst"],
+        "..",
+        "",
+        tree_sitter_rst::LANGUAGE,
+        [include_str!("queries/rst.scm")]
+    ),
+    lang!(
+        "Pug",
+        "pug",
+        [".pug", ".jade"],
+        "//",
+        "",
+        "",
+        "'\"`",
+        false,
+        "html head title base link meta style body article section nav aside h1 h2 h3 h4 h5 h6 header footer address p hr pre blockquote ol ul menu li dl dt dd figure figcaption main div a em strong small code span br img iframe video audio source canvas svg table caption tbody thead tfoot tr td th form label input button select option textarea fieldset legend details summary dialog script template block extends include mixin if else unless each while case when default in doctype append prepend"
+    ),
+    lang!(
+        "Raku",
+        "raku",
+        [".raku", ".rakumod", ".rakutest", ".p6", ".pm6"],
+        "#",
+        "",
+        "",
+        "'\"",
+        false,
+        "my our has is does role class grammar module package method submethod sub multi proto token rule regex returns return if elsif else unless with without for while until loop repeat given when default do gather take try CATCH die say put print use need require import export constant enum subset where and or not xor True False Nil self augment supersede last next redo BEGIN END Int Str Num Bool Array Hash List"
+    ),
+    lang!(
+        "Log",
+        "log",
+        [".log"],
+        "#",
+        "",
+        "",
+        "\"",
+        true,
+        "error errors err fatal critical crit emergency alert panic exception failed failure fail warning warn notice info debug trace true false null"
+    ),
+    lang!(
+        "Ignore file",
+        "ignore",
+        ["ignore"],
+        "#",
+        "",
+        "",
+        "",
+        false,
+        ""
+    ),
 ];
 
 static ASSOCIATED: RwLock<Vec<(String, &'static Lang)>> = RwLock::new(Vec::new());
@@ -417,7 +1160,25 @@ impl Lang {
         self.compiled
             .get_or_init(|| {
                 let language = self.grammar?();
-                let query = Query::new(&language, &self.queries.join("\n"))
+                let mut query = self.queries.join("\n");
+                if !query.contains("@keyword") {
+                    let words = (1..language.node_kind_count() as u16)
+                        .filter(|id| {
+                            !language.node_kind_is_named(*id) && language.node_kind_is_visible(*id)
+                        })
+                        .filter_map(|id| language.node_kind_for_id(id))
+                        .filter(|word| {
+                            word.len() > 1 && word.bytes().all(|byte| byte.is_ascii_lowercase())
+                        })
+                        .map(|word| format!("{word:?} @keyword\n"));
+                    query.insert_str(0, &words.collect::<String>());
+                }
+                let query = query
+                    .replace("#lua-match?", "#match?")
+                    .replace("%u", "A-Z")
+                    .replace("%d", "0-9")
+                    .replace("@type .))", "@type))");
+                let query = Query::new(&language, &query)
                     .inspect_err(|error| eprintln!("editar: {} highlights: {error}", self.name))
                     .ok()?;
                 let kinds = query
@@ -428,6 +1189,66 @@ impl Lang {
                 Some((language, query, kinds))
             })
             .as_ref()
+    }
+}
+
+impl Words {
+    fn marks(&self, lang: &Lang, text: &str) -> Vec<(Range<usize>, Kind)> {
+        let (pattern, known) = self.compiled.get_or_init(|| {
+            let pair = |open: &str, close: &str| {
+                format!(
+                    r"{}(?s:.*?)(?:{}|\z)",
+                    regex::escape(open),
+                    regex::escape(close)
+                )
+            };
+            let (open, close) = lang.comment;
+            let mut comments = vec![if close.is_empty() {
+                format!(r"{}[^\n]*", regex::escape(open))
+            } else {
+                pair(open, close)
+            }];
+            if let Some((open, close)) = self.block.split_once(' ') {
+                comments.insert(0, pair(open, close));
+            }
+            let strings: String = self
+                .quotes
+                .chars()
+                .map(|quote| format!(r"{quote}(?:[^{quote}\\\n]|\\.)*{quote}?|"))
+                .collect();
+            let pattern = format!(
+                r"({})|({strings}'(?:\\.|[^'\\\n])')|(\b[0-9][\w.]*)|([\\@#]?[\p{{L}}_][\w*!?]*)|\\.",
+                comments.join("|")
+            );
+            (
+                Regex::new(&pattern).expect("valid pattern"),
+                self.list.split(' ').collect(),
+            )
+        });
+        let mut out = Vec::new();
+        for found in pattern.captures_iter(text) {
+            let Some((group, hit)) = (1..5).find_map(|ix| Some((ix, found.get(ix)?))) else {
+                continue;
+            };
+            let word = hit.as_str();
+            let kind = match group {
+                1 => Kind::Comment,
+                2 => Kind::String,
+                3 => Kind::Number,
+                _ if word.starts_with(['\\', '@', '#']) => Kind::Keyword,
+                _ if known.contains(word)
+                    || self.fold && known.contains(word.to_lowercase().as_str()) =>
+                {
+                    Kind::Keyword
+                }
+                _ if self.list.is_empty() => continue,
+                _ if text[hit.end()..].starts_with('(') => Kind::Function,
+                _ if !self.fold && word.starts_with(char::is_uppercase) => Kind::Type,
+                _ => continue,
+            };
+            out.push((hit.range(), kind));
+        }
+        out
     }
 }
 
@@ -516,7 +1337,14 @@ fn symbol(rope: &Rope, node: Node, markup: bool) -> Option<Symbol> {
             .filter(|node| node.kind().ends_with("heading"))?
             .named_child(1)?,
         "pair" | "block_mapping_pair" if markup => named("key")?,
-        _ if declares => named("name")?,
+        "method" | "singleton_method" | "class" => named("name")?,
+        _ if declares => {
+            let mut inner = named("name").or(named("declarator"))?;
+            while let Some(next) = inner.child_by_field_name("declarator") {
+                inner = next;
+            }
+            inner
+        }
         _ => return None,
     };
     let text = rope
@@ -888,6 +1716,8 @@ impl Syntax {
         let mut this = Self::default();
         if std::ptr::eq(lang, &BLADE) {
             this.parse_blade(rope);
+        } else if let Some(words) = &lang.words {
+            this.marks = words.marks(lang, &rope.to_string());
         } else {
             let old = old
                 .and_then(|old| old.layers.first())
@@ -900,11 +1730,20 @@ impl Syntax {
                 this.push(rope, &HTML, &text, None);
             }
         }
-        if let Some(html) = this
-            .layers
-            .iter()
-            .position(|layer| ["html", "vue", "svelte"].contains(&layer.lang.id))
-        {
+        if let Some(html) = this.layers.iter().position(|layer| {
+            [
+                "html",
+                "vue",
+                "svelte",
+                "astro",
+                "twig",
+                "handlebars",
+                "ejs",
+                "erb",
+                "razor",
+            ]
+            .contains(&layer.lang.id)
+        }) {
             let typed = this.layers[html].lang.id != "html"
                 && rope.len_bytes() < 1_000_000
                 && rope.to_string().contains("lang=\"ts\"");
@@ -1088,7 +1927,16 @@ impl Syntax {
                 out[start - range.start..end - range.start].fill(kind);
             }
         };
-        for (span, kind) in &self.marks {
+        let from = if self.layers.is_empty() {
+            self.marks
+                .partition_point(|(span, _)| span.end <= range.start)
+        } else {
+            0
+        };
+        for (span, kind) in &self.marks[from..] {
+            if span.start >= range.end {
+                break;
+            }
             paint(span.clone(), *kind);
         }
         for layer in &self.layers {
@@ -1121,8 +1969,8 @@ impl Syntax {
 }
 
 pub fn tag_comments(text: &str, kinds: &mut [Kind]) {
-    static TAGS: OnceLock<regex::Regex> = OnceLock::new();
-    let tags = TAGS.get_or_init(|| regex::Regex::new(r"\b(TODO|FIXME|BUG|HACK|XXX|WARN(?:ING)?|OPTIMIZE|NOTE|INFO|REVIEW)\b(?:\([^)\n]*\))?:?").expect("valid pattern"));
+    static TAGS: OnceLock<Regex> = OnceLock::new();
+    let tags = TAGS.get_or_init(|| Regex::new(r"\b(TODO|FIXME|BUG|HACK|XXX|WARN(?:ING)?|OPTIMIZE|NOTE|INFO|REVIEW)\b(?:\([^)\n]*\))?:?").expect("valid pattern"));
     for found in tags.captures_iter(text) {
         let (Some(whole), Some(word)) = (found.get(0), found.get(1)) else {
             continue;
@@ -1242,6 +2090,136 @@ mod tests {
         let rope = Rope::from_str(text);
         let syntax = Syntax::parse(&rope, Lang::for_path(Path::new(path)), None);
         syntax.highlight(&rope, 0..text.len())[text.find(needle).unwrap()]
+    }
+
+    #[test]
+    fn every_language_has_colors() {
+        for (path, text, expected) in [
+            (
+                "a.cpp",
+                "class Item : Base { int f() { return 1; } }; // x",
+                "k class,t Item,k return,n 1,c //",
+            ),
+            (
+                "a.cs",
+                "class Item { string F() { return \"a\"; } }",
+                "k class,t Item,f F,k return,s \"a",
+            ),
+            (
+                "a.rb",
+                "class Item\n  def total\n    return 1 # x\n  end\nend",
+                "k class,k def,f total,n 1,c #",
+            ),
+            (
+                "a.lua",
+                "local a = 1 -- x\nprint('b')",
+                "k local,n 1,c --,f print,s 'b",
+            ),
+            (
+                "a.kt",
+                "class Item { fun total(): Int { return 1 } } // x",
+                "k class,t Item,k fun,f total,t Int,k return,n 1,c //",
+            ),
+            (
+                "a.swift",
+                "class Item { func total() -> Int { return 1 } }",
+                "k class,k func,f total,t Int,k return,n 1",
+            ),
+            (
+                "a.dart",
+                "class Item { int total() { return 1; } }",
+                "k class,t Item,k return,n 1",
+            ),
+            (
+                "a.ex",
+                "defmodule A do\n  # x\n  def go(a), do: 1\nend",
+                "k defmodule,c #,k def,n 1",
+            ),
+            (
+                "a.zig",
+                "const a: u8 = 1; // x\nfn go() void {}",
+                "k const,t u8,n 1,c //,k fn,f go",
+            ),
+            (
+                "a.gradle",
+                "def total(int a) { return 1 } // x",
+                "k def,f total,t int,k return,n 1,c //",
+            ),
+            ("a.pl", "my $a = 1; # x\nprint \"b\";", "k my,n 1,c #,s \"b"),
+            (
+                "a.ps1",
+                "function Go { return 1 } # x",
+                "k function,f Go,k return,c #",
+            ),
+            (
+                "a.gd",
+                "extends Node\nfunc go():\n\treturn 1 # x\n",
+                "k extends,k func,f go,k return,n 1,c #",
+            ),
+            ("Dockerfile", "FROM a:1\nRUN ls\n# x\n", "k FROM,k RUN,c #"),
+            (
+                "a.tf",
+                "resource \"a\" \"b\" {\n  size = 1 # x\n}\n",
+                "k resource,s \"a,o size,n 1,c #",
+            ),
+            (
+                "a.graphql",
+                "type Item { name: String } # x",
+                "k type,t Item,o name,t String,c #",
+            ),
+            (
+                "a.prisma",
+                "model Item {\n  id Int @id\n}\n",
+                "k model,t Item,o id,t Int,t @",
+            ),
+            (
+                "a.proto",
+                "message Item { string name = 1; }",
+                "k message,t Item,t string,n 1",
+            ),
+            ("a.xml", "<!-- x --><a b=\"c\"/>", "c <!--,k a,s c"),
+            (
+                "a.sql",
+                "SELECT Name, count(*) FROM a WHERE b = 'x' AND c = 12 /* y\nz */ -- w",
+                "k SELECT,p Name,f count,k FROM,s 'x,n 12,c z,c --",
+            ),
+            (
+                "a.tex",
+                "\\section{Hello} 50\\% more % x",
+                "k \\section,p Hello,p more,c % x",
+            ),
+            (
+                "a.ml",
+                "let f (a : 'a) = Some \"b\" (* x\ny *)",
+                "k let,t Some,s \"b,c y",
+            ),
+            (
+                "a.m",
+                "#import <A.h>\n@interface Item : NSObject // x",
+                "k #import,k @interface,t Item,c //",
+            ),
+            (
+                "a.vb",
+                "Dim a As Integer = 1 ' x",
+                "k Dim,k Integer,n 1,c '",
+            ),
+        ] {
+            for pair in expected.split(',') {
+                let (letter, needle) = pair.split_once(' ').unwrap();
+                let kind = match letter {
+                    "k" => Kind::Keyword,
+                    "t" => Kind::Type,
+                    "f" => Kind::Function,
+                    "s" => Kind::String,
+                    "n" => Kind::Number,
+                    "c" => Kind::Comment,
+                    "o" => Kind::Operator,
+                    "x" => Kind::Constant,
+                    _ => Kind::Plain,
+                };
+                assert_eq!(kind_at(path, text, needle), kind, "{path}: {needle}");
+            }
+        }
     }
 
     #[test]

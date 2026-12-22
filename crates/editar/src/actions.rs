@@ -4,11 +4,13 @@ use std::{
 };
 
 use gpui::ClipboardItem;
-use serde_json::Value;
+use serde_json::{Value, json};
 use ui::prelude::*;
 
 use crate::{
-    api, cryo, docker, git,
+    api, cryo,
+    debug::{Adapter, Launch},
+    docker, git,
     git::diff::Side,
     language::lsp::on_path,
     language::packages,
@@ -274,6 +276,31 @@ fn test_command(path: &Path, root: &Path) -> Option<String> {
     })
 }
 
+fn debug(label: &str, launch: Launch) -> FileAction {
+    FileAction::new(label, IconName::Bug, move |this, _, cx| {
+        this.debug(launch.clone(), cx)
+    })
+    .debugs()
+}
+
+fn compiled(name: &str, folder: &Path, build: &[&str], out: &str) -> FileAction {
+    let made = crate::settings::cache_dir()
+        .join("debug")
+        .join(Path::new(name).file_stem().unwrap_or_default())
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    let mut build: Vec<String> = build.iter().map(|part| part.to_string()).collect();
+    build.push(format!("{out}{}", made.display()));
+    let launch = Launch::new(name, Adapter::Native, folder, json!({ "program": made }));
+    debug("Debug", launch.built_with(build))
+}
+
+fn cargo_debug(run: &str, folder: &Path) -> FileAction {
+    let build = run.replacen("cargo run", "cargo build", 1);
+    let build = build.split(' ').map(|part| part.trim_matches('\'').into());
+    let launch = Launch::new(run, Adapter::Native, folder, json!({}));
+    debug("Debug", launch.built_with(build.collect()))
+}
+
 pub fn best(actions: &[FileAction]) -> Option<&FileAction> {
     let grouped = |name: &str| actions.iter().find(|one| one.runs() && one.label == name);
     actions
@@ -396,7 +423,14 @@ pub fn project(root: &Path, active: Option<&Path>, cx: &App) -> Vec<(PathBuf, Ve
         .collect()
 }
 
-fn python(folder: &Path, root: &Path) -> String {
+pub fn xdebug(program: &Path) -> Value {
+    json!({
+        "program": program, "port": 0, "runtimeArgs": ["-dxdebug.start_with_request=yes"],
+        "env": { "XDEBUG_MODE": "debug,develop", "XDEBUG_CONFIG": "client_port=${port}" },
+    })
+}
+
+pub fn python(folder: &Path, root: &Path) -> String {
     let places = folder
         .ancestors()
         .take_while(|place| place.starts_with(root))
@@ -435,7 +469,8 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
     let folder = path.parent().unwrap_or(root);
     let file = quote(&name);
     let run = |label: &str, text: String| command(label, IconName::Play, text, folder);
-    let debug = |label: &str, text: String| command(label, IconName::Bug, text, folder).debugs();
+    let start =
+        |adapter, config: Value| debug("Debug", Launch::new(&name, adapter, folder, config));
     let inside = |names: &[&str]| {
         path.strip_prefix(root)
             .unwrap_or(path)
@@ -490,12 +525,15 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
             };
             vec![
                 first,
-                debug("Debug with pdb", format!("{python} -m pdb {file}")),
+                start(
+                    Adapter::Python,
+                    json!({ "program": path, "python": [python.trim_matches('\'')] }),
+                ),
             ]
         }
         "js" | "mjs" | "cjs" if is_script => vec![
             run("Run with Node", format!("node {file}")),
-            debug("Debug with Node", format!("node inspect {file}")),
+            start(Adapter::Node, json!({ "program": path })),
         ],
         "ts" | "mts" if is_script => {
             let runner = if on_path("bun").is_some() {
@@ -505,11 +543,20 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
             } else {
                 packages::run_once("tsx")
             };
-            vec![run("Run", format!("{runner} {file}"))]
+            vec![
+                run("Run", format!("{runner} {file}")),
+                start(Adapter::Node, json!({ "program": path })),
+            ]
         }
         "sh" | "bash" => vec![
             run("Run", format!("bash {file}")),
-            debug("Run showing each step", format!("bash -x {file}")),
+            command(
+                "Run showing each step",
+                IconName::Bug,
+                format!("bash -x {file}"),
+                folder,
+            )
+            .debugs(),
         ],
         "zsh" | "fish" => vec![run("Run", format!("{extension} {file}"))],
         "php"
@@ -535,7 +582,10 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
                 .iter()
                 .any(|word| text.lines().any(|line| line.starts_with(word))) =>
         {
-            vec![run("Run with PHP", format!("php {file}"))]
+            vec![
+                run("Run with PHP", format!("php {file}")),
+                start(Adapter::Php, xdebug(path)),
+            ]
         }
         "rs" if folder
             .ancestors()
@@ -552,21 +602,21 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
                 Some("bin") => format!("cargo run --bin {}", quote(&stem)),
                 _ => "cargo run".into(),
             };
-            vec![run("Run", what)]
+            vec![run("Run", what.clone()), cargo_debug(&what, folder)]
         }
         "go" if text.lines().any(|line| line.trim() == "package main")
             && text.contains("func main(") =>
         {
-            let mut out = vec![run("Run", "go run .".into())];
-            if on_path("dlv").is_some() {
-                out.push(debug("Debug with Delve", "dlv debug".into()));
-            }
-            out
+            vec![
+                run("Run", "go run .".into()),
+                start(Adapter::Go, json!({ "mode": "debug", "program": folder })),
+            ]
         }
         "rb" => vec![run("Run", format!("ruby {file}"))],
         "odin" if text.contains("main :: proc") => vec![
             run("Run", "odin run .".into()),
             command("Build", IconName::Hammer, "odin build .", folder),
+            compiled(&name, folder, &["odin", "build", ".", "-debug"], "-out:"),
         ],
         "c" | "cpp" | "cc"
             if text.contains("int main(")
@@ -586,6 +636,7 @@ fn scripts_for(path: &Path, root: &Path) -> Vec<FileAction> {
                     format!("{compiler} {file} -o {made}"),
                     folder,
                 ),
+                compiled(&name, folder, &[compiler, &name, "-g", "-O0"], "-o"),
             ]
         }
         "lua" if !inside(&["nvim", "lua", "plugin"]) => vec![run("Run", format!("lua {file}"))],
@@ -712,16 +763,8 @@ pub fn for_file(path: &Path, root: &Path, cx: &App) -> Vec<FileAction> {
             if program {
                 out.push(command("Run", IconName::Play, "cargo run", folder));
             }
-            if program && on_path("rust-gdb").is_some() {
-                out.push(
-                    command(
-                        "Debug with GDB",
-                        IconName::Bug,
-                        "cargo run --config \"target.'cfg(all())'.runner='rust-gdb --args'\"",
-                        folder,
-                    )
-                    .debugs(),
-                );
+            if program {
+                out.push(cargo_debug("cargo run", folder));
             }
             for (label, icon, run) in [
                 ("Build", IconName::Hammer, "cargo build"),
@@ -735,11 +778,15 @@ pub fn for_file(path: &Path, root: &Path, cx: &App) -> Vec<FileAction> {
         "go.mod" => {
             if folder.join("main.go").is_file() {
                 out.push(command("Run", IconName::Play, "go run .", folder));
-                if on_path("dlv").is_some() {
-                    out.push(
-                        command("Debug with Delve", IconName::Bug, "dlv debug", folder).debugs(),
-                    );
-                }
+                out.push(debug(
+                    "Debug",
+                    Launch::new(
+                        "go run .",
+                        Adapter::Go,
+                        folder,
+                        json!({ "mode": "debug", "program": folder }),
+                    ),
+                ));
             }
             for (label, icon, run) in [
                 ("Tidy", IconName::Wand, "go mod tidy"),
@@ -1091,19 +1138,21 @@ pub fn for_file(path: &Path, root: &Path, cx: &App) -> Vec<FileAction> {
     if test.is_none() {
         out.extend(scripts_for(path, root));
     } else if extension == "py" {
-        out.push(
-            command(
-                "Debug these tests",
-                IconName::Bug,
-                format!(
-                    "{} -m pytest --pdb {}",
-                    python(folder, root),
-                    quote(&crate::os::slashed(path.strip_prefix(root).unwrap_or(path)))
-                ),
-                root,
-            )
-            .debugs(),
-        );
+        let config = json!({ "module": "pytest", "args": [path], "python": [python(folder, root).trim_matches('\'')] });
+        out.push(debug(
+            "Debug these tests",
+            Launch::new("pytest", Adapter::Python, root, config),
+        ));
+    } else if extension == "go" {
+        out.push(debug(
+            "Debug these tests",
+            Launch::new(
+                "go test",
+                Adapter::Go,
+                folder,
+                json!({ "mode": "test", "program": folder }),
+            ),
+        ));
     }
     if let Some(test) = test {
         out.insert(

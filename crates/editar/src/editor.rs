@@ -23,15 +23,18 @@ use serde_json::{Value, json};
 use ui::prelude::*;
 
 use crate::{
+    debug::{Break, Debugger},
     editor::buffer::{Buffer, Selection, is_word},
     editor::syntax::{Kind, Lang, Syntax},
     editor::view::Layout,
     fuzzy,
+    git::conflicts::{self, Conflict},
     git::{self, Blame, Git, GitEvent, Hunk},
     language::lsp::{self, Diagnostic, Lsp, LspEvent},
     language::tools,
     settings,
     settings::schema,
+    tests::{Proof, Tests},
     viewer::markdown::{self, Segment},
 };
 
@@ -134,6 +137,8 @@ gpui::actions!(
         ScrollLineDown,
         DeleteToLineEnd,
         GoToImplementation,
+        ShowCallers,
+        ShowCalls,
         GoToTypeDefinition
     ]
 );
@@ -146,7 +151,16 @@ const FIND_LIMIT: usize = 20_000;
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
 pub const BLINK: Duration = Duration::from_millis(530);
 
+#[derive(Default, PartialEq)]
+pub struct Marks {
+    pub breaks: Vec<Break>,
+    pub at: Option<(usize, bool)>,
+    pub active: bool,
+    pub beside: Vec<(usize, SharedString)>,
+}
+
 pub enum EditorEvent {
+    Mirrored,
     Jumped((usize, usize)),
     Order(crate::vim::ex::Order),
     Formatters,
@@ -246,6 +260,7 @@ pub struct Editor {
     pub reveal: Option<Reveal>,
     pub drag: Option<Drag>,
     pub hunks: Vec<Hunk>,
+    pub conflicts: Vec<Conflict>,
     pub completion: Option<Completion>,
     pub popup: Option<Popup>,
     pub find: Option<FindBar>,
@@ -258,6 +273,8 @@ pub struct Editor {
     pub over_gutter: bool,
     pub over_pins: bool,
     pub blamed: Option<(Bounds<Pixels>, SharedString)>,
+    pub enriched: Option<(usize, Range<usize>)>,
+    pub enriching: Option<Task<()>>,
     pub highlights: Option<(usize, Range<usize>, Arc<Vec<Kind>>)>,
     pub diagnostics: Vec<(Range<usize>, Diagnostic)>,
     pub marked: Option<Range<usize>>,
@@ -266,6 +283,11 @@ pub struct Editor {
     pub show_form: bool,
     pub readonly: bool,
     pub covered: bool,
+    pub debugger: Option<Entity<Debugger>>,
+    pub tests: Option<Entity<Tests>>,
+    pub proof: Proof,
+    pub debug: Marks,
+    pub over_break: Option<usize>,
     pub lsp: Option<Entity<Lsp>>,
     pub git: Entity<Git>,
     base: Option<Arc<str>>,
@@ -344,10 +366,18 @@ impl Editor {
             found: Vec::new(),
             blink_on: true,
             hovering: None,
+            debugger: None,
+            tests: None,
+            proof: Proof::default(),
+            debug: Marks::default(),
+            over_break: None,
             over_gutter: false,
             over_pins: false,
             blamed: None,
+            enriched: None,
+            enriching: None,
             highlights: None,
+            conflicts: conflicts::find(text),
             diagnostics: Vec::new(),
             marked: None,
             form: None,
@@ -417,10 +447,10 @@ impl Editor {
             }
         })];
         if let Some(lsp) = lsp {
-            subscriptions.push(cx.subscribe(lsp, |this, _, event, cx| {
-                if matches!(event, LspEvent::Diagnostics) {
-                    this.load_diagnostics(cx);
-                }
+            subscriptions.push(cx.subscribe(lsp, |this, _, event, cx| match event {
+                LspEvent::Diagnostics => this.load_diagnostics(cx),
+                LspEvent::Refresh => this.refresh_extras(cx),
+                _ => {}
             }));
         }
         subscriptions
@@ -548,6 +578,23 @@ impl Editor {
             .buffer
             .syntax
             .highlight(&self.buffer.rope, range.clone());
+        let tokens = &self.buffer.tokens;
+        let first = tokens.partition_point(|(token, _)| token.end <= range.start);
+        for (token, kind) in tokens[first..]
+            .iter()
+            .take_while(|(token, _)| token.start < range.end)
+        {
+            let inside =
+                token.start.max(range.start) - range.start..token.end.min(range.end) - range.start;
+            for old in &mut kinds[inside] {
+                if matches!(
+                    old,
+                    Kind::Plain | Kind::Function | Kind::Type | Kind::Constant | Kind::Operator
+                ) {
+                    *old = *kind;
+                }
+            }
+        }
         if self.effects.0 {
             for (at, depth) in self.buffer.syntax.brackets(range.clone()) {
                 if !matches!(kinds[at - range.start], Kind::String | Kind::Comment) {
@@ -1059,6 +1106,9 @@ impl Editor {
 
     pub fn edited(&mut self, cx: &mut Context<Self>) {
         self.buffer.refresh_folds();
+        self.move_breaks(cx);
+        self.see_tests(cx);
+        self.find_conflicts();
         self.parse(cx);
         let changes = std::mem::take(&mut self.buffer.lsp_changes);
         if let (Some(lsp), Some(path)) = (&self.lsp, &self.path) {
@@ -1071,6 +1121,126 @@ impl Editor {
         self.vim_refresh(cx);
         self.moved(cx);
         cx.emit(EditorEvent::Changed);
+    }
+
+    pub fn see_tests(&mut self, cx: &mut Context<Self>) {
+        let (Some(tests), Some(path)) = (&self.tests, &self.path) else {
+            return;
+        };
+        let clean = !self.buffer.is_dirty();
+        let rope = &self.buffer.rope;
+        let proof = tests.read(cx).proof(path, || rope.to_string(), clean);
+        if proof != self.proof {
+            self.proof = proof;
+            cx.notify();
+        }
+    }
+
+    pub fn see_debugger(&mut self, debugger: &Entity<Debugger>, cx: &mut Context<Self>) {
+        let Some(path) = &self.path else { return };
+        let debugger = debugger.read(cx);
+        let last = self.buffer.line_count() - 1;
+        let mut marks = Marks {
+            breaks: debugger.breaks_in(path).to_vec(),
+            at: debugger.place(path).filter(|(line, _)| *line <= last),
+            active: debugger.is_active(),
+            beside: Vec::new(),
+        };
+        if let Some((line, _)) = marks.at.filter(|_| settings::flag("inline_values", cx)) {
+            let (rope, locals) = (&self.buffer.rope, debugger.locals());
+            let path = self.buffer.syntax.path(rope, self.buffer.line_end(line));
+            let start = path
+                .iter()
+                .rfind(|symbol| symbol.function)
+                .map_or(line, |symbol| self.buffer.line_of(symbol.at));
+            marks.beside = (start.max(line.saturating_sub(400))..=line)
+                .filter_map(|line| {
+                    let text = rope.line(line).to_string();
+                    Some((line, crate::debug::values_beside(&text, &locals)?))
+                })
+                .collect();
+        }
+        if marks != self.debug {
+            self.buffer.breaks = marks
+                .breaks
+                .iter()
+                .map(|one| self.buffer.line_start(one.line.min(last)))
+                .collect();
+            self.debug = marks;
+            cx.notify();
+        }
+    }
+
+    fn move_breaks(&mut self, cx: &mut Context<Self>) {
+        let lines: Vec<_> = self
+            .buffer
+            .breaks
+            .iter()
+            .map(|at| self.buffer.line_of(*at))
+            .collect();
+        if lines
+            .iter()
+            .ne(self.debug.breaks.iter().map(|one| &one.line))
+            && let (Some(debugger), Some(path)) = (self.debugger.clone(), &self.path)
+        {
+            debugger.update(cx, |debugger, cx| debugger.move_breaks(path, &lines, cx));
+        }
+    }
+
+    fn find_conflicts(&mut self) {
+        let shown = self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.name == conflicts::NAME);
+        if shown || !self.conflicts.is_empty() {
+            self.conflicts = conflicts::find(&self.buffer.rope.to_string());
+        }
+    }
+
+    pub fn resolve(&mut self, conflict: &Conflict, text: String, cx: &mut Context<Self>) {
+        let now = conflicts::find(&self.buffer.rope.to_string());
+        let fresh = now.iter().any(|one| {
+            one.lines == conflict.lines
+                && one.current == conflict.current
+                && one.incoming == conflict.incoming
+        });
+        if fresh {
+            let start = self.buffer.line_start(conflict.lines.start);
+            let end = if conflict.lines.end < self.buffer.line_count() {
+                self.buffer.line_start(conflict.lines.end)
+            } else {
+                self.buffer.len()
+            };
+            let after = Some(vec![Selection::caret(start)]);
+            self.change(vec![(start..end, text)], after, false, cx);
+        }
+    }
+
+    pub fn keep(&mut self, keep: conflicts::Keep, cx: &mut Context<Self>) {
+        let found = conflicts::at_caret(&self.buffer, &self.conflicts).cloned();
+        match found.and_then(|one| Some((one.kept(keep)?, one))) {
+            Some((text, one)) => self.resolve(&one, text, cx),
+            None => cx.emit(EditorEvent::Message(
+                "Put the cursor inside a conflict first".into(),
+            )),
+        }
+    }
+
+    pub fn step_conflict(&mut self, back: bool, cx: &mut Context<Self>) {
+        let line = self.buffer.line_of(self.head());
+        let starts = || self.conflicts.iter().map(|one| one.lines.start);
+        let next = if back {
+            starts()
+                .rev()
+                .find(|start| *start < line)
+                .or(starts().next_back())
+        } else {
+            starts().find(|start| *start > line).or(starts().next())
+        };
+        match next {
+            Some(line) => self.go_to_line(line + 1, 1, cx),
+            None => cx.emit(EditorEvent::Message("No conflicts in this file".into())),
+        }
     }
 
     fn each(
@@ -2048,6 +2218,14 @@ impl Editor {
         chosen.retain(|hunk| {
             hunk.lines.start <= last && hunk.lines.end.max(hunk.lines.start + 1) > first
         });
+        if !range.is_empty() {
+            let whole = range.end > self.buffer.line_start(last);
+            let wanted = first..last + whole as usize;
+            chosen = chosen
+                .iter()
+                .map(|hunk| git::only_lines(hunk, &wanted))
+                .collect();
+        }
         let path = self
             .path
             .as_ref()
@@ -2235,15 +2413,15 @@ impl Editor {
         }
     }
 
-    fn document(&self) -> Value {
+    pub fn document(&self) -> Value {
         json!({ "uri": self.path.as_deref().map(lsp::uri) })
     }
 
-    fn position_params(&self, at: usize) -> Value {
+    pub fn position_params(&self, at: usize) -> Value {
         json!({ "textDocument": self.document(), "position": self.buffer.lsp_position(at) })
     }
 
-    fn ask(
+    pub fn ask(
         &self,
         capability: &str,
         method: &str,
@@ -2579,6 +2757,20 @@ impl Editor {
             Vec::new()
         };
         let word = self.buffer.word_at(at);
+        let value = self
+            .debugger
+            .as_ref()
+            .filter(|_| !word.is_empty())
+            .and_then(|debugger| {
+                let start = self.buffer.line_start(line - 1);
+                let before = self.buffer.slice(start..word.end).to_string();
+                let from = before
+                    .rfind(|c: char| !c.is_alphanumeric() && !"_$.".contains(c))
+                    .map_or(0, |at| {
+                        at + before[at..].chars().next().map_or(1, char::len_utf8)
+                    });
+                debugger.read(cx).peek(before[from..].to_string())
+            });
         let requests = if word.is_empty() {
             Vec::new()
         } else {
@@ -2589,12 +2781,15 @@ impl Editor {
                 cx,
             )
         };
-        if requests.is_empty() && problems.is_empty() {
+        if requests.is_empty() && problems.is_empty() && value.is_none() {
             return;
         }
         self.popup_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let mut parts = problems;
+            if let Some(value) = value {
+                parts.extend(value.await);
+            }
             for (_, reply) in requests {
                 let text = reply
                     .await
@@ -3144,6 +3339,47 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn copy_from(&mut self, source: &Entity<Editor>, cx: &mut Context<Self>) {
+        let source = source.read(cx);
+        let mut buffer = Buffer::new(&source.buffer.disk_text(), source.buffer.lang);
+        buffer.indent = source.buffer.indent.clone();
+        buffer.selections = source.buffer.selections.clone();
+        buffer.version = source.buffer.version;
+        if source.buffer.is_dirty() {
+            buffer.mark_changed();
+        }
+        let source_conflicts = source.conflicts.clone();
+        let (disk, form, scroll) = (source.disk.clone(), source.show_form, source.scroll);
+        (self.buffer, self.disk, self.show_form, self.scroll) = (buffer, disk, form, scroll);
+        self.conflicts = source_conflicts;
+        self.parse(cx);
+        self.load_diagnostics(cx);
+        self.load_base(cx);
+    }
+
+    pub fn mirror(&mut self, source: &Entity<Editor>, cx: &mut Context<Self>) {
+        let source = source.read(cx);
+        let (rope, dirty) = (source.buffer.rope.clone(), source.buffer.is_dirty());
+        let (disk, version) = (source.disk.clone(), source.buffer.version);
+        self.disk = disk;
+        if self.buffer.rope != rope {
+            self.buffer.become_like(&rope);
+            self.buffer.version = version;
+            self.buffer.lsp_changes.clear();
+            self.buffer.refresh_folds();
+            self.find_conflicts();
+            self.parse(cx);
+            self.goals.clear();
+            self.diff(Duration::from_millis(150), cx);
+            self.search(cx);
+            cx.emit(EditorEvent::Mirrored);
+        }
+        if !dirty {
+            self.buffer.mark_saved();
+        }
+        cx.notify();
+    }
+
     pub fn changed_on_disk(&self) -> bool {
         let Some(path) = &self.path else {
             return false;
@@ -3171,6 +3407,7 @@ impl Editor {
             );
         }
         self.buffer.replace_all(&text);
+        self.conflicts = conflicts::find(&text);
         self.disk = Some(text.into());
         self.buffer.mark_saved();
         self.edited(cx);

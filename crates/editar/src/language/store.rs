@@ -542,7 +542,16 @@ fn language_for(filetype: &str) -> Option<&'static str> {
         "terraform-vars" | "hcl" => "terraform",
         "javascript.jsx" => "javascriptreact",
         "typescript.tsx" => "typescriptreact",
-        "objc" | "objcpp" => "cpp",
+        "objc" | "objcpp" => "objective-c",
+        "ps1" => "powershell",
+        "vim" => "viml",
+        "scheme" | "racket" | "elisp" => "lisp",
+        "systemverilog" => "verilog",
+        "cuda" => "cpp",
+        "gdscript3" => "gdscript",
+        "confini" | "dosini" => "ini",
+        "jinja" | "htmldjango" => "twig",
+        "eruby" => "erb",
         "jsonc" | "json5" => "json",
         "eelixir" | "heex" => "elixir",
         "gomod" | "gowork" | "gotmpl" => "go",
@@ -659,7 +668,10 @@ fn fill(
         .flatten()
         .filter_map(|one| one.as_str().map(str::to_string))
         .collect();
-    let (binary, target) = best_program(raw, wanted).ok_or("It has no program to run")?;
+    let (binary, mut target) = best_program(raw, wanted).ok_or("It has no program to run")?;
+    if let ("{{source.bin}}", Some(own)) = (target.as_str(), source["bin"].as_str()) {
+        target = own.into();
+    }
     let here = |path: &str| place.join(path).to_string_lossy().into_owned();
     match kind {
         "npm" => {
@@ -911,6 +923,7 @@ pub fn extras() -> Vec<(String, Vec<String>)> {
         })
         .filter(|(name, _)| {
             crate::language::tools::named(name).is_none()
+                && !crate::debug::is_adapter(name)
                 && SERVERS.iter().all(|def| def.registry != name)
         })
         .collect();
@@ -944,9 +957,9 @@ pub fn servers_for(language: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
     receipts()
         .into_iter()
         .filter(|receipt| {
-            receipt["name"]
-                .as_str()
-                .is_none_or(|name| crate::language::tools::named(name).is_none())
+            receipt["name"].as_str().is_none_or(|name| {
+                crate::language::tools::named(name).is_none() && !crate::debug::is_adapter(name)
+            })
         })
         .filter_map(|receipt| {
             let (command, languages) = (

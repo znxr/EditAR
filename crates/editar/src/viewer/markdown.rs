@@ -155,10 +155,11 @@ fn parse(source: &str) -> Vec<Block> {
                 .or_else(|| trimmed.strip_prefix("* "))
             {
                 flush(&mut paragraph, &mut blocks);
-                blocks.push(Block::Bullet(inline(rest)));
+                blocks.push(Block::Bullet(inline(&joined(rest, &split, &mut ix))));
             } else if let Some((number, rest)) = numbered(trimmed) {
                 flush(&mut paragraph, &mut blocks);
-                blocks.push(Block::Numbered(number.into(), inline(rest)));
+                let text = joined(rest, &split, &mut ix);
+                blocks.push(Block::Numbered(number.into(), inline(&text)));
             } else if !trimmed.is_empty() {
                 paragraph.push(trimmed);
             }
@@ -174,6 +175,28 @@ fn parse(source: &str) -> Vec<Block> {
         flush(&mut paragraph, &mut blocks);
     }
     blocks
+}
+
+fn joined(first: &str, split: &[(String, Vec<Block>)], ix: &mut usize) -> String {
+    let mut text = first.to_string();
+    while split[*ix].1.is_empty()
+        && let Some((next, images)) = split.get(*ix + 1)
+    {
+        let next = next.trim();
+        let starts = ["- ", "* ", "> ", "|", "---"];
+        if next.is_empty()
+            || !images.is_empty()
+            || starts.iter().any(|start| next.starts_with(start))
+            || heading(next).is_some()
+            || numbered(next).is_some()
+        {
+            break;
+        }
+        text.push(' ');
+        text.push_str(next);
+        *ix += 1;
+    }
+    text
 }
 
 fn heading(line: &str) -> Option<&str> {
@@ -695,6 +718,21 @@ pub fn code_box(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_items_go_on_in_the_next_line() {
+        let blocks = parse("- one\n  two\n- three\n1. four\nfive\n\nsix");
+        let texts: Vec<_> = blocks
+            .iter()
+            .map(|block| match block {
+                Block::Bullet(inline) | Block::Numbered(_, inline) | Block::Paragraph(inline) => {
+                    inline.text.to_string()
+                }
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(texts, ["one two", "three", "four five", "six"]);
+    }
 
     #[test]
     fn copies_what_is_shown() {

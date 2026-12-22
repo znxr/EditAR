@@ -23,14 +23,14 @@ use crate::{
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct File {
-    path: String,
-    old: String,
-    status: char,
-    added: usize,
-    removed: usize,
+    pub path: String,
+    pub old: String,
+    pub status: char,
+    pub added: usize,
+    pub removed: usize,
 }
 
-fn parse(names: &str, counts: &str, untracked: &str) -> Vec<File> {
+pub fn parse(names: &str, counts: &str, untracked: &str) -> Vec<File> {
     let counts = git::parse_numstat(counts);
     let mut records = names.split('\0');
     let mut out = Vec::new();

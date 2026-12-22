@@ -6,7 +6,7 @@ use super::{
 };
 use crate::editor::buffer::{Buffer, Selection};
 
-pub const LIST: [(&str, &str, &str); 54] = [
+pub const LIST: [(&str, &str, &str); 56] = [
     ("write", "w", "Save the file"),
     ("quit", "q", "Close this tab"),
     ("quit!", "q!", "Close this tab without saving"),
@@ -28,6 +28,8 @@ pub const LIST: [(&str, &str, &str); 54] = [
     ("bdelete", "bd", "Close this tab"),
     ("buffers", "ls", "Choose among the recent files"),
     ("only", "on", "Close the other tabs"),
+    ("split", "sp", "Split the editor below"),
+    ("vsplit", "vs", "Split the editor to the right"),
     ("tabnew", "tabnew", "New file in a tab"),
     ("tabnext", "tabn", "Next tab"),
     ("tabprevious", "tabp", "Previous tab"),
@@ -519,6 +521,8 @@ fn execute(
         "bprevious" | "tabprevious" => return act("workspace::PreviousTab"),
         "buffers" => return act("workspace::OpenRecentFile"),
         "only" => return act("workspace::CloseOthers"),
+        "split" => return act("workspace::SplitEditorDown"),
+        "vsplit" => return act("workspace::SplitEditorRight"),
         "format" => return act("editor::Format"),
         "terminal" => return act("workspace::ToggleTerminal"),
         "Explore" => return act("workspace::ShowExplorer"),

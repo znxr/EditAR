@@ -141,6 +141,8 @@ const PANELS: &[(&str, &str, &str)] = &[
     ("j", "vim::PanelDown", "Panel below"),
     ("k", "vim::PanelUp", "Panel above"),
     ("w", "vim::PanelNext", "Next panel"),
+    ("v", "workspace::SplitEditorRight", "Split to the right"),
+    ("s", "workspace::SplitEditorDown", "Split below"),
     ("c", "workspace::CloseTab", "Close this tab"),
     ("q", "workspace::CloseTab", "Close this tab"),
     ("o", "workspace::CloseOthers", "Close the other tabs"),

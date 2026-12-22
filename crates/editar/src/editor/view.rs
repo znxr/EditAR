@@ -14,7 +14,11 @@ use crate::{
     editor::syntax::{Kind, Scope},
     editor::*,
     git::commit_card::CommitCard,
+    git::conflicts::{
+        Keep, KeepBoth, KeepCurrent, KeepIncoming, NextConflict, PreviousConflict, at_caret,
+    },
     git::{self, HunkKind},
+    language::extras::Hint,
     settings,
     viewer::markdown,
 };
@@ -36,6 +40,7 @@ struct Row {
     map: Option<Vec<usize>>,
     len: usize,
     indent: usize,
+    ahead: Vec<(usize, usize)>,
 }
 
 impl Row {
@@ -47,11 +52,9 @@ impl Row {
 
     fn letter(&self, at: usize) -> Option<char> {
         let raw = at.checked_sub(self.start).filter(|raw| *raw < self.len)?;
-        self.shaped
-            .text
-            .get(self.map.as_ref().map_or(raw, |map| map[raw])..)?
-            .chars()
-            .next()
+        let hint = self.ahead.iter().find(|(at, _)| *at == raw);
+        let shown = self.map.as_ref().map_or(raw, |map| map[raw]) + hint.map_or(0, |(_, len)| *len);
+        self.shaped.text.get(shown..)?.chars().next()
     }
 
     fn offset(&self, x: Pixels) -> usize {
@@ -97,6 +100,11 @@ impl Layout {
         self.map
             .as_ref()
             .map_or(px(0.), |map| map.bounds.size.width)
+    }
+
+    fn on_breaks(&self, position: gpui::Point<Pixels>) -> bool {
+        let edge = if self.gutter < px(60.) { 9. } else { 18. };
+        position.x < self.bounds.left() + px(edge)
     }
 
     pub fn visible_lines(&self) -> usize {
@@ -262,34 +270,70 @@ fn cover(text: &str) -> Option<(String, Option<Vec<usize>>)> {
     Some((out, Some(map)))
 }
 
+type Placed<'a> = (usize, &'a Hint);
+
+fn weave(
+    mut shown: String,
+    map: Option<Vec<usize>>,
+    len: usize,
+    hints: &[Placed],
+) -> (String, Option<Vec<usize>>) {
+    if hints.is_empty() {
+        return (shown, map);
+    }
+    let mut map = map.unwrap_or_else(|| (0..=len).collect());
+    for (at, hint) in hints.iter().rev() {
+        shown.insert_str(map[*at], &hint.text);
+        for place in &mut map[*at + hint.after_caret as usize..] {
+            *place += hint.text.len();
+        }
+    }
+    (shown, Some(map))
+}
+
 fn text_runs(
     kinds: &[Kind],
     map: &Option<Vec<usize>>,
+    hints: &[Placed],
     mono: &gpui::Font,
     theme: &theme::Theme,
 ) -> Vec<TextRun> {
-    markdown::runs(kinds)
-        .into_iter()
-        .map(|(range, kind)| TextRun {
-            len: map
-                .as_ref()
-                .map_or(range.len(), |map| map[range.end] - map[range.start]),
-            font: if matches!(kind, Kind::Tag(_)) {
-                gpui::Font {
-                    weight: FontWeight::BOLD,
-                    ..mono.clone()
-                }
-            } else {
-                mono.clone()
-            },
-            color: kind.color(&theme.syntax),
-            background_color: matches!(kind, Kind::Tag(_))
-                .then(|| kind.color(&theme.syntax).opacity(0.2)),
-            underline: None,
-            strikethrough: None,
-        })
-        .filter(|run| run.len > 0)
-        .collect()
+    let plain = |len, color| TextRun {
+        len,
+        font: mono.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let note = |hint: &Hint| TextRun {
+        background_color: Some(theme.colors.element.opacity(0.7)),
+        ..plain(hint.text.len(), theme.colors.text_placeholder)
+    };
+    let mut hints = hints.iter().peekable();
+    let mut out = Vec::new();
+    for (range, kind) in markdown::runs(kinds) {
+        let mut at = range.start;
+        while at < range.end {
+            while let Some((_, hint)) = hints.next_if(|(place, _)| *place <= at) {
+                out.push(note(hint));
+            }
+            let end = hints
+                .peek()
+                .map_or(range.end, |(place, _)| range.end.min(*place));
+            let len = map.as_ref().map_or(end - at, |map| map[end] - map[at]);
+            let mut run = plain(len, kind.color(&theme.syntax));
+            if matches!(kind, Kind::Tag(_)) {
+                run.font.weight = FontWeight::BOLD;
+                run.background_color = Some(run.color.opacity(0.2));
+            }
+            out.push(run);
+            at = end;
+        }
+    }
+    out.extend(hints.map(|(_, hint)| note(hint)));
+    out.retain(|run| run.len > 0);
+    out
 }
 
 impl Editor {
@@ -415,6 +459,8 @@ impl Editor {
         let whole =
             spans.first().map_or(0, |span| span.start)..spans.last().map_or(0, |span| span.end);
         let shared = (whole.len() < MAX_LINE * 12).then(|| self.highlight(whole.clone()));
+        self.enrich(hidden.line(first)..hidden.line(last.max(1) - 1) + 1, cx);
+        let hinting = settings::flag("inlay_hints", cx) && !secrets;
         let mut rows: Vec<Row> = Vec::with_capacity(spans.len());
         for (ix, span) in spans.into_iter().enumerate() {
             let text = self.buffer.slice(span.clone()).to_string();
@@ -431,14 +477,33 @@ impl Editor {
                 .flatten()
                 .or_else(|| self.covered.then(|| cover(&text)).flatten())
                 .unwrap_or_else(|| expand(&text));
-            let runs = text_runs(kinds, &map, &mono, &theme);
+            let hints: Vec<_> = if self.covered || !hinting {
+                Vec::new()
+            } else {
+                let from = self
+                    .buffer
+                    .hints
+                    .partition_point(|hint| hint.at < span.start);
+                self.buffer.hints[from..]
+                    .iter()
+                    .take_while(|hint| hint.at <= span.end)
+                    .map(|hint| (hint.at - span.start, hint))
+                    .collect()
+            };
+            let runs = text_runs(kinds, &map, &hints, &mono, &theme);
             let blank = shown.trim_start().is_empty();
             let indent = if blank {
                 rows.last().map_or(0, |row: &Row| row.indent)
             } else {
                 shown.len() - shown.trim_start().len()
             };
+            let (shown, map) = weave(shown, map, text.len(), &hints);
             rows.push(Row {
+                ahead: hints
+                    .iter()
+                    .filter(|(_, hint)| hint.after_caret)
+                    .map(|(at, hint)| (*at, hint.text.len()))
+                    .collect(),
                 line: hidden.line(first + ix),
                 start: span.start,
                 shaped: window
@@ -471,7 +536,7 @@ impl Editor {
                     .clip(self.buffer.line_end(scope.header).min(start + 1000));
             let (shown, map) = expand(&self.buffer.slice(span.clone()).to_string());
             let kinds = self.decorate(span.clone());
-            let runs = text_runs(&kinds, &map, &mono, &theme);
+            let runs = text_runs(&kinds, &map, &[], &mono, &theme);
             let shaped = window
                 .text_system()
                 .shape_line(shown.into(), font_size, &runs, None);
@@ -482,6 +547,7 @@ impl Editor {
                 map,
                 len: span.len(),
                 indent: 0,
+                ahead: Vec::new(),
             };
             sticky.push((row, (line_height * level as f32).min(end)));
         }
@@ -677,6 +743,48 @@ impl Editor {
                         ));
                     }
                 }
+                if let Some((line, top)) = self.debug.at {
+                    let origin = point(text_left, layout.y(line));
+                    let color = if top { colors.warning } else { colors.success };
+                    window.paint_quad(fill(
+                        Bounds::new(origin, size(text_bounds.size.width, height)),
+                        color.opacity(0.16),
+                    ));
+                }
+                for (line, text) in &self.debug.beside {
+                    if let Some(row) = layout.row(*line) {
+                        let shaped = shape(text.to_string(), colors.warning.opacity(0.75), window);
+                        let x = layout.text_x + row.shaped.width + layout.char_width * 4.;
+                        let _ = shaped.paint(point(x, layout.y(*line)), height, window, cx);
+                    }
+                }
+                for (line, text) in &self.proof.faults {
+                    if let Some(row) = layout.row(*line) {
+                        let shaped = shape(text.to_string(), colors.danger.opacity(0.85), window);
+                        let x = layout.text_x + row.shaped.width + layout.char_width * 4.;
+                        let _ = shaped.paint(point(x, layout.y(*line)), height, window, cx);
+                    }
+                }
+                for conflict in &self.conflicts {
+                    let end = conflict.lines.end;
+                    let split = end - 1 - conflict.incoming.matches('\n').count();
+                    for (lines, color) in [
+                        (conflict.lines.start..split, colors.info),
+                        (split..end, colors.success),
+                    ] {
+                        let top = layout.y(lines.start).max(text_bounds.top());
+                        let bottom = layout.y(lines.end).min(text_bounds.bottom());
+                        if bottom > top {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(text_left, top),
+                                    size(text_bounds.size.width, bottom - top),
+                                ),
+                                color.opacity(0.1),
+                            ));
+                        }
+                    }
+                }
                 let unit =
                     layout.char_width * self.buffer.indent.replace('\t', "    ").len() as f32;
                 for row in layout
@@ -795,6 +903,8 @@ impl Editor {
                 if carets
                     && focused
                     && let Some(row) = layout.row(line)
+                    && !self.debug.beside.iter().any(|(at, _)| *at == line)
+                    && !self.proof.faults.iter().any(|(at, _)| *at == line)
                     && let Some(blame) = self.blame_at(line, cx)
                 {
                     let text = if blame.is_uncommitted() {
@@ -959,6 +1069,92 @@ impl Editor {
                         );
                     }
                 }
+            }
+            let dot = |line: usize, color: Hsla, filled: bool, window: &mut Window| {
+                let side = px(9.);
+                let origin = point(
+                    bounds.left() + px(5.),
+                    layout.y(line) + (height - side) / 2.,
+                );
+                window.paint_quad(gpui::quad(
+                    Bounds::new(origin, size(side, side)),
+                    side / 2.,
+                    if filled {
+                        color
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    px(1.5),
+                    color,
+                    gpui::BorderStyle::Solid,
+                ));
+            };
+            for (line, state) in &self.proof.tests {
+                let taken = self.debug.breaks.iter().any(|one| one.line == *line);
+                if layout.row(*line).is_none() || taken {
+                    continue;
+                }
+                let (icon, color) = crate::tests::view::state_icon(*state);
+                let side = px(13.);
+                let place = point(
+                    bounds.left() + px(9.5) - side / 2.,
+                    layout.y(*line) + (height - side) / 2.,
+                );
+                let _ = window.paint_svg(
+                    Bounds::new(place, size(side, side)),
+                    icon.path().into(),
+                    gpui::TransformationMatrix::unit(),
+                    if self.over_break == Some(*line) {
+                        colors.text
+                    } else {
+                        color.hsla(cx)
+                    },
+                    cx,
+                );
+            }
+            for row in &layout.rows {
+                if let Some(hit) = self.proof.cover.get(&row.line) {
+                    let color = if *hit { colors.success } else { colors.danger };
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left(), layout.y(row.line)),
+                            size(px(3.), height),
+                        ),
+                        color.opacity(0.7),
+                    ));
+                }
+            }
+            let free = |line: &usize| !self.proof.tests.iter().any(|(at, _)| at == line);
+            if let Some(line) = self.over_break.filter(free) {
+                dot(line, colors.danger.opacity(0.4), true, window);
+            }
+            for one in &self.debug.breaks {
+                let color = crate::debug::view::break_color(one, self.debug.active);
+                let filled = color != Color::Placeholder;
+                if layout.row(one.line).is_some() {
+                    dot(one.line, color.hsla(cx), filled, window);
+                }
+            }
+            if let Some((line, top)) = self.debug.at {
+                let marked = self.debug.breaks.iter().any(|one| one.line == line);
+                let side = if marked { px(9.) } else { px(13.) };
+                let place = point(
+                    bounds.left() + px(9.5) - side / 2.,
+                    layout.y(line) + (height - side) / 2.,
+                );
+                let _ = window.paint_svg(
+                    Bounds::new(place, size(side, side)),
+                    IconName::ArrowRight.path().into(),
+                    gpui::TransformationMatrix::unit(),
+                    if marked {
+                        colors.editor
+                    } else if top {
+                        colors.warning
+                    } else {
+                        colors.success
+                    },
+                    cx,
+                );
             }
             for hunk in &self.hunks {
                 let color = hunk_color(hunk.kind).hsla(cx);
@@ -1216,6 +1412,31 @@ impl Editor {
             return;
         }
         let line = self.buffer.line_of(at);
+        if layout.on_breaks(event.position)
+            && !self.debug.breaks.iter().any(|one| one.line == line)
+            && self.proof.tests.iter().any(|(at, _)| *at == line)
+        {
+            if let (Some(tests), Some(path)) = (self.tests.clone(), self.path.clone()) {
+                if self.buffer.is_dirty() && !self.changed_on_disk() {
+                    self.write(cx);
+                }
+                let text = self.buffer.rope.to_string();
+                cx.defer(move |cx| {
+                    tests.update(cx, |tests, cx| {
+                        if let Some(scope) = tests.nearest(&path, &text, line) {
+                            tests.start(scope, false, cx)
+                        }
+                    })
+                });
+            }
+            return;
+        }
+        if let (Some(debugger), true) = (&self.debugger, layout.on_breaks(event.position)) {
+            if let Some(path) = &self.path {
+                debugger.update(cx, |debugger, cx| debugger.toggle_break(path, line, cx));
+            }
+            return;
+        }
         let gutter = event.position.x < layout.bounds.left() + layout.gutter;
         let after = layout.row(line).map_or(px(0.), |row| {
             event.position.x - layout.text_x - row.shaped.width
@@ -1277,6 +1498,15 @@ impl Editor {
             cx.notify();
         }
         let hovered = hovered && !over_pins;
+        let over_break = (hovered && self.debugger.is_some() && layout.on_breaks(event.position))
+            .then(|| {
+                self.buffer
+                    .line_of(layout.offset(&self.buffer, event.position))
+            });
+        if self.over_break != over_break {
+            self.over_break = over_break;
+            cx.notify();
+        }
         let over_gutter = hovered && event.position.x < layout.bounds.left() + layout.gutter;
         if self.over_gutter != over_gutter {
             self.over_gutter = over_gutter;
@@ -1421,6 +1651,61 @@ impl Editor {
                         } else if event.button == MouseButton::Right {
                             window.focus(&this.focus);
                             let at = layout.offset(&this.buffer, event.position);
+                            if let (Some(debugger), Some(path), true) = (
+                                this.debugger.clone(),
+                                this.path.clone(),
+                                layout.on_breaks(event.position),
+                            ) {
+                                let line = this.buffer.line_of(at);
+                                let test = this
+                                    .proof
+                                    .tests
+                                    .iter()
+                                    .any(|(at, _)| *at == line)
+                                    .then(|| this.tests.clone())
+                                    .flatten()
+                                    .zip(Some(this.buffer.rope.to_string()));
+                                cx.stop_propagation();
+                                window.defer(cx, {
+                                    let position = event.position;
+                                    move |window, cx| {
+                                        ui::deploy_context_menu(
+                                            position,
+                                            window,
+                                            cx,
+                                            |menu, _, cx| {
+                                                let scope =
+                                                    test.as_ref().and_then(|(tests, text)| {
+                                                        Some((
+                                                            tests,
+                                                            tests
+                                                                .read(cx)
+                                                                .nearest(&path, text, line)?,
+                                                        ))
+                                                    });
+                                                let menu = match scope {
+                                                    Some((
+                                                        tests,
+                                                        crate::tests::Scope::Test(
+                                                            path,
+                                                            group,
+                                                            name,
+                                                        ),
+                                                    )) => crate::tests::view::test_menu(
+                                                        menu, tests, &path, group, name,
+                                                    )
+                                                    .separator(),
+                                                    _ => menu,
+                                                };
+                                                crate::debug::view::break_menu(
+                                                    menu, &debugger, &path, line, cx,
+                                                )
+                                            },
+                                        )
+                                    }
+                                });
+                                return;
+                            }
                             let inside = |selection: &Selection| selection.range().contains(&at);
                             if !this.buffer.selections.iter().any(inside) {
                                 this.select(vec![Selection::caret(at)], Reveal::Nearest, cx);
@@ -1965,6 +2250,7 @@ impl Render for Editor {
                         can("renameProvider"),
                         editor.offers("codeActionProvider", cx),
                     );
+                    let conflicted = at_caret(&editor.buffer, &editor.conflicts).is_some();
                     let (writable, changed, formatters) = (
                         !editor.readonly,
                         editor.on_change(),
@@ -2034,6 +2320,13 @@ impl Render for Editor {
                     if writable && formatters > 1 {
                         menu =
                             menu.action("Format with…", Some(IconName::Wand), Box::new(FormatWith));
+                    }
+                    if writable && conflicted {
+                        menu = menu
+                            .action("Keep current", None, Box::new(KeepCurrent))
+                            .action("Keep incoming", None, Box::new(KeepIncoming))
+                            .action("Keep both", None, Box::new(KeepBoth))
+                            .separator();
                     }
                     if writable && changed {
                         menu = menu.action(
@@ -2129,6 +2422,8 @@ impl Render for Editor {
             CursorsAtLineEnds => |this, _w, cx| this.cursors_at_line_ends(cx),
             ScrollLineUp => |this, _w, cx| this.scroll_lines(-1., cx),
             ScrollLineDown => |this, _w, cx| this.scroll_lines(1., cx),
+            ShowCallers => |this, _w, cx| this.show_calls(true, cx),
+            ShowCalls => |this, _w, cx| this.show_calls(false, cx),
             GoToImplementation => |this, _w, cx| this.locate_kind("implementation", this.head(), cx),
             GoToTypeDefinition => |this, _w, cx| this.locate_kind("type definition", this.head(), cx),
             Newline => |this, _w, cx| this.newline(cx),
@@ -2165,6 +2460,11 @@ impl Render for Editor {
             PreviousChange => |this, _w, cx| this.step_change(false, cx),
             RevertChange => |this, _w, cx| this.revert_change(cx),
             StageChange => |this, _w, cx| this.stage_change(cx),
+            KeepCurrent => |this, _w, cx| this.keep(Keep::Current, cx),
+            KeepIncoming => |this, _w, cx| this.keep(Keep::Incoming, cx),
+            KeepBoth => |this, _w, cx| this.keep(Keep::Both, cx),
+            NextConflict => |this, _w, cx| this.step_conflict(false, cx),
+            PreviousConflict => |this, _w, cx| this.step_conflict(true, cx),
             NextProblem => |this, _w, cx| this.step_problem(true, cx),
             PreviousProblem => |this, _w, cx| this.step_problem(false, cx),
             Fold => |this, _w, cx| this.fold_here(false, cx),
@@ -2207,7 +2507,22 @@ pub fn caret_point(editor: &Entity<Editor>, cx: &App) -> gpui::Point<Pixels> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Hint, weave};
     use super::{cover, expand};
+
+    #[test]
+    fn hints_move_the_text() {
+        let hint = |text: &str, after_caret| Hint {
+            at: 0,
+            text: text.into(),
+            after_caret,
+        };
+        let (kind, name) = (hint(": u8", true), hint("a: ", false));
+        let hints = [(1, &kind), (3, &name)];
+        let (shown, map) = weave("x (1)".into(), None, 5, &hints);
+        assert_eq!(shown, "x: u8 (a: 1)");
+        assert_eq!(map.unwrap(), [0, 1, 6, 10, 11, 12]);
+    }
 
     #[test]
     fn covers_json() {

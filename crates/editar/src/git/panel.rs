@@ -572,6 +572,90 @@ impl GitPanel {
         });
     }
 
+    fn render_doing(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let git = self.git.read(cx);
+        let doing = git.doing?;
+        let left = git.status.entries.iter().filter(|one| one.conflict).count();
+        let title = match doing {
+            "rebase" => "Rebasing",
+            "merge" => "Merging",
+            "revert" => "Reverting",
+            _ => "Cherry-picking",
+        };
+        let state = match left {
+            0 => "ready".to_string(),
+            _ => format!("{left} left"),
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .mx_2()
+                .mb_2()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .rounded_md()
+                .bg(cx.theme().colors.element)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(format!("{title}, {state}"))
+                            .size(LabelSize::XSmall)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    Button::new("git-abort", "Abort")
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Ghost)
+                        .disabled(git.busy.is_some())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm(
+                                format!("Abort the {doing}? What you resolved so far is lost."),
+                                "Abort",
+                                "Aborted",
+                                git::args(&[doing, "--abort"]),
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    Button::new("git-continue", "Continue")
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Filled)
+                        .disabled(left > 0 || git.busy.is_some())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.act(
+                                "Done",
+                                &[&["-c", "core.editor=true", doing, "--continue"]],
+                                cx,
+                            )
+                        })),
+                ),
+        )
+    }
+
+    fn take_side(&self, current: bool, entry: &Entry, cx: &mut Context<Self>) {
+        let path = entry.path.clone();
+        let side = if current { "--ours" } else { "--theirs" };
+        self.git.update(cx, |git, cx| {
+            git.job(
+                "Conflict resolved",
+                move |root| {
+                    let stage = if current { ":2:" } else { ":3:" };
+                    let there = git::run(root, &["cat-file", "-e", &format!("{stage}{path}")]);
+                    if there.is_err() {
+                        return git::run(root, &["rm", "--quiet", "--", &path]).map(drop);
+                    }
+                    git::run(root, &["checkout", side, "--", &path])?;
+                    git::run(root, &["add", "--", &path]).map(drop)
+                },
+                None,
+                cx,
+            )
+        });
+    }
+
     fn render_writer(&self, cx: &mut Context<Self>) -> Option<Div> {
         let any = self.has(Section::Staged) || self.has(Section::Changes);
         if !settings::flag("ai", cx) || !any && self.writing.is_none() {
@@ -1535,7 +1619,29 @@ fn file_menu(
             }),
         )
         .separator();
-    let menu = if section == Section::Staged {
+    let menu = if section == Section::Conflicts {
+        menu.entry(
+            "Use the whole current version",
+            Some(IconName::Check),
+            run(|this, _, entry, _, cx| this.take_side(true, entry, cx)),
+        )
+        .entry(
+            "Use the whole incoming version",
+            Some(IconName::Check),
+            run(|this, _, entry, _, cx| this.take_side(false, entry, cx)),
+        )
+        .entry(
+            "Mark as resolved",
+            Some(IconName::CheckCircle),
+            run(|this, _, entry, _, cx| {
+                this.act(
+                    "Marked as resolved",
+                    &[&["add", "-A", "--", &entry.path]],
+                    cx,
+                )
+            }),
+        )
+    } else if section == Section::Staged {
         menu.entry(
             "Unstage",
             Some(IconName::Minus),
@@ -1726,6 +1832,7 @@ impl Render for GitPanel {
                     ),
             )
             .child(self.render_branch(cx))
+            .children(self.render_doing(cx))
             .child(
                 v_flex()
                     .flex_none()

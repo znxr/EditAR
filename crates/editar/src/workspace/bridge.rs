@@ -470,8 +470,7 @@ impl Workspace {
                         .map(|editor| editor.read(cx).title.to_string())
                         .collect();
                     let tabs: Vec<_> = self
-                        .items
-                        .iter()
+                        .all_items()
                         .map(|item| {
                             path(item.path(cx)).unwrap_or_else(|| item.title(cx).0.to_string())
                         })
@@ -482,7 +481,7 @@ impl Workspace {
                         .map(|(_, name)| *name)
                         .filter(|_| self.left);
                     pretty(json!({
-                        "project": self.root, "folders": self.folders.iter().map(|folder| folder.root.clone()).collect::<Vec<_>>(), "tabs": tabs, "active": active, "unsaved": unsaved, "sidebar": panel, "terminal_open": self.bottom && !self.on_problems,
+                        "project": self.root, "folders": self.folders.iter().map(|folder| folder.root.clone()).collect::<Vec<_>>(), "tabs": tabs, "active": active, "unsaved": unsaved, "sidebar": panel, "terminal_open": self.bottom && self.dock == crate::language::problems::Dock::Terminal,
                         "branch": self.git.read(cx).status.branch, "theme": settings::text("theme", cx),
                     }))
                 }

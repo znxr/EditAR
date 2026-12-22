@@ -327,6 +327,11 @@ fn simple(
         "editor.matchBrackets" => unless("match_brackets", &["never"]),
         "editor.bracketPairColorization.enabled" => yes("rainbow_brackets"),
         "editor.guides.indentation" => yes("indent_guides"),
+        "editor.inlayHints.enabled" => Some(vec![(
+            "inlay_hints",
+            json!(!matches!(value.as_str()?, "off")),
+        )]),
+        "editor.semanticHighlighting.enabled" => yes("semantic_colors"),
         "editor.stickyScroll.enabled" => yes("sticky_scroll"),
         "editor.stickyScroll.maxLineCount" => {
             Some(vec![("sticky_lines", json!(value.as_u64()?.clamp(1, 10)))])

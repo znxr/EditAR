@@ -14,7 +14,7 @@ const MARK: &str = "X-EditAR-AppImage=true";
 const LEFT_ALONE: [&str; 4] = ["text/html", "image/svg+xml", "text/csv", "inode/directory"];
 
 pub fn is_available() -> bool {
-    cfg!(target_os = "linux") && on_path("xdg-mime").is_some()
+    cfg!(target_os = "linux") && !ui::DEV && on_path("xdg-mime").is_some()
 }
 
 fn types() -> impl Iterator<Item = &'static str> {

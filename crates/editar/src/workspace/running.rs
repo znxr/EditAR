@@ -175,7 +175,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.bottom = true;
-        self.on_problems = false;
+        self.dock = Dock::Terminal;
         self.terminals.update(cx, |terminals, cx| {
             terminals.open(name, None, cwd, Some(command), window, cx)
         });
@@ -184,7 +184,7 @@ impl Workspace {
 
     pub fn open_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = true;
-        self.on_problems = false;
+        self.dock = Dock::Terminal;
         self.terminals.update(cx, |terminals, cx| {
             terminals.open(
                 Some(profile.name.clone()),
@@ -205,7 +205,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.bottom = true;
-        self.on_problems = false;
+        self.dock = Dock::Terminal;
         self.terminals.update(cx, |terminals, cx| {
             terminals.open(None, None, Some(folder), None, window, cx)
         });
@@ -247,6 +247,218 @@ impl Workspace {
             editor.update(cx, |editor, cx| editor.write(cx));
         }
         action.start(window, cx);
+    }
+
+    pub fn debug(&mut self, launch: debug::Launch, cx: &mut Context<Self>) {
+        if !crate::trust::allows(&launch.cwd) {
+            return self.toast(crate::trust::BLOCKED, true, cx);
+        }
+        self.debugger
+            .update(cx, |debugger, cx| debugger.start(launch, cx));
+    }
+
+    pub(super) fn debug_or_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let debugger = self.debugger.read(cx);
+        if debugger.is_active() {
+            let stopped = debugger.is_stopped();
+            return self.debugger.update(cx, |debugger, cx| {
+                if stopped {
+                    debugger.go("continue", cx)
+                } else {
+                    debugger.pause(cx)
+                }
+            });
+        }
+        let Some(root) = self.root.clone() else {
+            return self.start(Wanted::Debug, window, cx);
+        };
+        let mut names = debug::names(&root);
+        if let Some(last) = &debugger.chosen {
+            names.sort_by_key(|name| name != last);
+        }
+        match names.as_slice() {
+            [] => self.start(Wanted::Debug, window, cx),
+            [name] => self.debug_configured(&root, name, cx),
+            _ => {
+                let entries = names.into_iter().map(|name| {
+                    let root = root.clone();
+                    Entry::new(
+                        IconName::Bug,
+                        name.clone(),
+                        "launch.json",
+                        move |this, _, cx| this.debug_configured(&root, &name, cx),
+                    )
+                });
+                self.pick("What to debug".into(), entries.collect(), window, cx)
+            }
+        }
+    }
+
+    fn debug_configured(&mut self, root: &Path, name: &str, cx: &mut Context<Self>) {
+        let file = self.active_path(cx);
+        self.debugger
+            .update(cx, |debugger, _| debugger.chosen = Some(name.into()));
+        match debug::configured(root, name, file.as_deref()) {
+            Ok(launch) => self.debug(launch, cx),
+            Err(issue) => self.toast(format!("{name}: {issue}"), true, cx),
+        }
+    }
+
+    pub(super) fn run_tests(
+        &mut self,
+        scope: impl FnOnce(&Self, &App) -> Option<Scope>,
+        cover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = scope(self, cx) else {
+            return self.toast("There is no test here", false, cx);
+        };
+        let dirty = self.active_editor().filter(|editor| {
+            let editor = editor.read(cx);
+            editor.path.is_some() && editor.buffer.is_dirty() && !editor.changed_on_disk()
+        });
+        if let Some(editor) = dirty {
+            editor.update(cx, |editor, cx| editor.write(cx));
+        }
+        self.tests
+            .update(cx, |tests, cx| tests.start(scope, cover, cx));
+    }
+
+    pub(super) fn nearest_test(&self, cx: &App) -> Option<Scope> {
+        let editor = self.active_editor()?;
+        let editor = editor.read(cx);
+        let text = editor.buffer.rope.to_string();
+        let line = editor.position().0 - 1;
+        self.tests
+            .read(cx)
+            .nearest(editor.path.as_ref()?, &text, line)
+    }
+
+    pub(super) fn on_tests(
+        &mut self,
+        _: &Entity<Tests>,
+        event: &TestEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TestEvent::Started => {
+                self.bottom = true;
+                self.dock = Dock::Tests;
+                cx.notify();
+            }
+            TestEvent::Message(text, error) => self.toast(text.clone(), *error, cx),
+            TestEvent::Debug(launch) => self.debug(launch.clone(), cx),
+        }
+    }
+
+    pub(super) fn edit_breakpoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, line, _)) = self.spot(cx).filter(|(path, ..)| debug::can_break(path))
+        else {
+            return;
+        };
+        let known = self.debugger.read(cx).breaks_in(&path).iter();
+        let text = known
+            .filter(|one| one.line == line - 1)
+            .map(|one| one.condition.clone())
+            .next()
+            .unwrap_or_default();
+        self.ask(
+            "Stop only when this is true",
+            &text,
+            window,
+            cx,
+            move |text, this, _, cx| {
+                this.debugger.update(cx, |debugger, cx| {
+                    debugger.change_break(&path, line - 1, |one| one.condition = text, cx)
+                })
+            },
+        );
+    }
+
+    pub(super) fn on_debug(
+        &mut self,
+        debugger: &Entity<Debugger>,
+        event: &DebugEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DebugEvent::Started => {
+                self.bottom = true;
+                self.dock = Dock::Debug;
+            }
+            DebugEvent::Halted(path, line) => {
+                self.bottom = true;
+                self.dock = Dock::Debug;
+                let held = window
+                    .focused(cx)
+                    .filter(|held| debugger.read(cx).focus.iter().any(|focus| focus == held));
+                self.open(path.clone(), Some(Target::Line(*line, 1)), window, cx);
+                if let Some(held) = held {
+                    window.focus(&held);
+                }
+                if !window.is_window_active() {
+                    window.activate_window();
+                }
+            }
+            DebugEvent::Ended => {}
+            DebugEvent::Message(text, error) => self.toast(text.clone(), *error, cx),
+            DebugEvent::Terminal(name, folder, command) => self.run_in_terminal(
+                Some(name.clone()),
+                command.clone(),
+                Some(folder.clone()),
+                window,
+                cx,
+            ),
+            DebugEvent::Choose(launch, programs) => {
+                let entries = programs.iter().map(|program| {
+                    let name = program.file_name().unwrap_or_default().to_string_lossy();
+                    let mut launch = launch.clone();
+                    launch.config["program"] = json!(program);
+                    Entry::new(IconName::Bug, name.into_owned(), "", move |this, _, cx| {
+                        this.debug(launch.clone(), cx)
+                    })
+                });
+                self.pick("Which program?".into(), entries.collect(), window, cx)
+            }
+            DebugEvent::Missing(launch) => {
+                let (launch, name) = (launch.clone(), launch.adapter.registry());
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("Install {name}?"),
+                    Some(&format!(
+                        "EditAR needs it to debug {}. It is downloaded from its official project.",
+                        launch.adapter.language()
+                    )),
+                    &["Install", "Cancel"],
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    if answer.await != Ok(0) {
+                        return;
+                    }
+                    this.update(cx, |this, cx| {
+                        this.toast(format!("Installing {name}…"), false, cx)
+                    })
+                    .ok();
+                    let done = cx
+                        .background_spawn(
+                            async move { crate::language::store::install_named(name) },
+                        )
+                        .await;
+                    this.update(cx, |this, cx| match done {
+                        Ok(()) => this.debug(launch, cx),
+                        Err(issue) => {
+                            this.toast(format!("{name} could not be installed: {issue}"), true, cx)
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn choices(&self, wanted: Wanted) -> Vec<(PathBuf, actions::FileAction)> {

@@ -42,6 +42,21 @@ impl Workspace {
             Wanted::Build,
             &BuildProject,
         );
+        let controls = crate::debug::view::controls(self.debugger.read(cx), "title-step", cx);
+        let separator = div()
+            .mx_1()
+            .w(px(1.))
+            .h(rems_from_px(16.))
+            .bg(cx.theme().colors.border_variant);
+        if !controls.is_empty() {
+            return Some(
+                h_flex()
+                    .gap_0p5()
+                    .children(controls)
+                    .child(separator)
+                    .into_any_element(),
+            );
+        }
         let debug = button(
             "file-debug",
             IconName::Bug,
@@ -98,13 +113,7 @@ impl Workspace {
                 .children(more)
                 .children(build)
                 .children(debug)
-                .child(
-                    div()
-                        .mx_1()
-                        .w(px(1.))
-                        .h(rems_from_px(16.))
-                        .bg(cx.theme().colors.border_variant),
-                )
+                .child(separator)
                 .into_any_element(),
         )
     }
@@ -537,10 +546,10 @@ impl Workspace {
                         .children(self.render_runs(cx))
                         .child(
                             IconButton::new("toggle-terminal", IconName::Terminal)
-                                .selected(self.bottom && !self.on_problems)
+                                .selected(self.bottom && self.dock == Dock::Terminal)
                                 .tooltip_with_action("Terminal", &ToggleTerminal, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.bottom && !this.on_problems {
+                                    if this.bottom && this.dock == Dock::Terminal {
                                         this.hide_terminal(window, cx)
                                     } else {
                                         this.show_terminal(window, cx)
@@ -678,6 +687,16 @@ impl Workspace {
                 on(Panel::Compare),
                 0,
             ))
+            .when(self.git.read(cx).on_github() || on(Panel::Pulls), |this| {
+                this.child(entry(
+                    "activity-pulls",
+                    IconName::GitPullRequest,
+                    "Pull requests",
+                    &ShowPulls,
+                    on(Panel::Pulls),
+                    0,
+                ))
+            })
             .when(settings::flag("api_client", cx), |this| {
                 this.child(entry(
                     "activity-api",

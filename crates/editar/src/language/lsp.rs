@@ -11,7 +11,8 @@ use ropey::Rope;
 use serde_json::{Value, json};
 
 use crate::{
-    editor::syntax::Lang,
+    editor::syntax::{Kind, Lang},
+    language::extras::{TOKEN_TYPES, kind_of},
     language::rpc::{Framing, Incoming, Rpc},
     language::tools,
     settings,
@@ -232,6 +233,7 @@ struct Server {
 pub enum LspEvent {
     ApplyEdit(Value),
     Diagnostics,
+    Refresh,
     Message(String),
 }
 
@@ -856,6 +858,13 @@ impl Lsp {
     }
 
     pub fn open(&mut self, path: PathBuf, lang: &'static Lang, rope: Rope, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .get(&path)
+            .is_some_and(|known| known.lang.id == lang.id)
+        {
+            return;
+        }
         let document = Document {
             lang,
             version: 0,
@@ -1111,7 +1120,37 @@ impl Lsp {
         .detach();
     }
 
-    fn initialized(&mut self, name: &SharedString, capabilities: Value, cx: &App) {
+    pub fn legend(&self, name: &SharedString) -> Vec<Option<Kind>> {
+        let all = self
+            .servers
+            .get(name)
+            .and_then(|server| server.capabilities.as_ref());
+        let names =
+            all.and_then(|all| all["semanticTokensProvider"]["legend"]["tokenTypes"].as_array());
+        names
+            .into_iter()
+            .flatten()
+            .map(|name| kind_of(name.as_str()?))
+            .collect()
+    }
+
+    pub fn symbol_sources(&self) -> Vec<Rpc> {
+        let mut servers: Vec<_> = self.servers.iter().collect();
+        servers.sort_by_key(|(name, _)| *name);
+        servers
+            .into_iter()
+            .filter(|(_, server)| {
+                server.capabilities.as_ref().is_some_and(|all| {
+                    let offered = &all["workspaceSymbolProvider"];
+                    !offered.is_null() && *offered != json!(false)
+                })
+            })
+            .map(|(_, server)| server.rpc.clone())
+            .collect()
+    }
+
+    fn initialized(&mut self, name: &SharedString, capabilities: Value, cx: &mut Context<Self>) {
+        cx.emit(LspEvent::Refresh);
         let Some(server) = self.servers.get_mut(name) else {
             return;
         };
@@ -1179,6 +1218,10 @@ impl Lsp {
                     "workspace/applyEdit" => {
                         cx.emit(LspEvent::ApplyEdit(params["edit"].clone()));
                         json!({ "applied": true })
+                    }
+                    "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
+                        cx.emit(LspEvent::Refresh);
+                        Value::Null
                     }
                     "workspace/workspaceFolders" => folders(&self.root),
                     "client/registerCapability" => {
@@ -1255,6 +1298,11 @@ fn folders(root: &Path) -> Value {
 }
 
 fn configuration(root: &Path, cx: &App) -> Value {
+    let script = json!({
+        "includeInlayParameterNameHints": "literals",
+        "includeInlayFunctionParameterTypeHints": true,
+        "includeInlayEnumMemberValueHints": true,
+    });
     let schema = |file: &str, url: &str| json!({ "fileMatch": [file], "url": url });
     let mut all = json!({
         "css": { "validate": true, "lint": { "unknownAtRules": "ignore" } },
@@ -1276,6 +1324,9 @@ fn configuration(root: &Path, cx: &App) -> Value {
             "codeAction": { "disableRuleComment": { "enable": true, "location": "separateLine" }, "showDocumentation": { "enable": true } },
             "codeActionOnSave": { "enable": false, "mode": "all" },
         },
+        "typescript": { "inlayHints": script },
+        "javascript": { "inlayHints": script },
+        "gopls": { "semanticTokens": true, "hints": { "parameterNames": true, "constantValues": true, "rangeVariableTypes": true } },
         "stylelint": { "validate": ["css", "scss", "less", "postcss"] },
     });
     settings::merge(&mut all, &settings::of(root, "server_settings", cx));
@@ -1310,6 +1361,7 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
             "handledSchemaProtocols": ["file", "http", "https"],
             "embeddedLanguages": { "css": true, "javascript": true },
             "storagePath": settings::data_dir().join("intelephense"),
+            "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
         },
         "capabilities": {
             "workspace": {
@@ -1318,6 +1370,9 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
                 "workspaceFolders": true,
                 "workspaceEdit": { "documentChanges": true },
                 "didChangeConfiguration": {},
+                "symbol": {},
+                "inlayHint": { "refreshSupport": true },
+                "semanticTokens": { "refreshSupport": true },
                 "didChangeWatchedFiles": { "dynamicRegistration": true },
             },
             "window": { "workDoneProgress": true },
@@ -1341,6 +1396,15 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
                 "implementation": { "linkSupport": true },
                 "typeDefinition": { "linkSupport": true },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                "inlayHint": {},
+                "callHierarchy": {},
+                "semanticTokens": {
+                    "requests": { "full": true },
+                    "tokenTypes": TOKEN_TYPES,
+                    "tokenModifiers": [],
+                    "formats": ["relative"],
+                    "augmentsSyntaxTokens": true,
+                },
                 "formatting": {},
                 "rename": {},
                 "codeAction": {

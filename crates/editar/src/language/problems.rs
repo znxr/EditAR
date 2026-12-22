@@ -21,7 +21,7 @@ use crate::{
     explorer::file_icon,
     language::lsp::{Lsp, LspEvent},
     settings,
-    workspace::{ShowProblems, Target, ToggleTerminal, act},
+    workspace::{ShowDebugger, ShowProblems, ShowTests, Target, ToggleTerminal, act},
 };
 
 struct Problem {
@@ -74,7 +74,15 @@ fn level(severity: u64) -> usize {
     }
 }
 
-pub fn dock_tabs(problems: bool, cx: &App) -> Div {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Dock {
+    Terminal,
+    Problems,
+    Debug,
+    Tests,
+}
+
+pub fn dock_tabs(shown: Dock, cx: &App) -> Div {
     let tab = |id: &'static str,
                icon: IconName,
                title: &'static str,
@@ -102,15 +110,29 @@ pub fn dock_tabs(problems: bool, cx: &App) -> Div {
             "dock-problems",
             IconName::AlertCircle,
             "Problems",
-            problems,
+            shown == Dock::Problems,
             Box::new(ShowProblems),
         ))
         .child(tab(
             "dock-terminal",
             IconName::Terminal,
             "Terminal",
-            !problems,
+            shown == Dock::Terminal,
             Box::new(ToggleTerminal),
+        ))
+        .child(tab(
+            "dock-debug",
+            IconName::Bug,
+            "Debugger",
+            shown == Dock::Debug,
+            Box::new(ShowDebugger),
+        ))
+        .child(tab(
+            "dock-tests",
+            IconName::Flask,
+            "Tests",
+            shown == Dock::Tests,
+            Box::new(ShowTests),
         ))
 }
 
@@ -526,7 +548,7 @@ impl Render for ProblemsPanel {
                     .bg(colors.tab_bar)
                     .border_b_1()
                     .border_color(colors.border_variant)
-                    .child(dock_tabs(true, cx))
+                    .child(dock_tabs(Dock::Problems, cx))
                     .child(
                         div()
                             .px_3()

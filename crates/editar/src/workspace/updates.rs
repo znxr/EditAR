@@ -109,7 +109,10 @@ pub fn init(cx: &mut App) {
             cx.background_executor().timer(wait).await;
             wait = AGAIN;
             let going = cx.update(|cx| {
-                if settings::flag("updates", cx) && cx.global::<Updates>().release().is_none() {
+                if !ui::DEV
+                    && settings::flag("updates", cx)
+                    && cx.global::<Updates>().release().is_none()
+                {
                     check(false, cx);
                 }
             });
@@ -260,7 +263,7 @@ fn install(cx: &mut App) {
                         match window.folders.first() {
                             Some(folder) => vec![folder.root.to_path_buf()],
                             None => {
-                                let items = window.items.iter();
+                                let items = window.all_items();
                                 items.filter_map(|item| item.path(cx)).collect()
                             }
                         }

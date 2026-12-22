@@ -97,14 +97,14 @@ fn home(variable: &str, fallback: &str) -> PathBuf {
             )
         };
         return PathBuf::from(std::env::var_os(base).unwrap_or_default())
-            .join("EditAR")
+            .join(ui::NAME)
             .join(inside.trim_start_matches('.'));
     }
     std::env::var_os(variable)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| crate::os::home().join(fallback))
-        .join("editar")
+        .join(ui::NAME.to_lowercase())
 }
 
 pub fn settings_path() -> PathBuf {
@@ -181,6 +181,9 @@ pub fn defaults() -> Value {
         "git_details": "Below",
         "graph_widths": {},
         "sticky_scroll": true,
+        "inlay_hints": true,
+        "inline_values": true,
+        "semantic_colors": true,
         "sticky_lines": 5,
         "breadcrumbs": true,
         "package_manager": "Automatic",
@@ -256,6 +259,7 @@ pub fn defaults() -> Value {
         "agent_share_file": true,
         "agent_thoughts": false,
         "agent_notify": true,
+        "agent_summary": true,
         "agent_defaults": {},
         "agents": {},
         "servers": {},

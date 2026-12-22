@@ -1,9 +1,11 @@
 pub mod commit_card;
 pub mod compare;
 pub mod config;
+pub mod conflicts;
 pub mod diff;
 pub mod graph;
 pub mod panel;
+pub mod pulls;
 pub mod writer;
 
 use std::{
@@ -338,6 +340,7 @@ pub struct Git {
     fetched: Instant,
     auto_fetch: Option<Task<()>>,
     pub busy: Option<SharedString>,
+    pub doing: Option<&'static str>,
     generation: usize,
     refresh: Option<Task<()>>,
 }
@@ -356,6 +359,7 @@ impl Git {
             fetched: Instant::now(),
             auto_fetch: None,
             busy: None,
+            doing: None,
             generation: 0,
             refresh: None,
         };
@@ -449,6 +453,11 @@ impl Git {
         Some(crate::os::slashed(path.strip_prefix(root).ok()?))
     }
 
+    pub fn in_conflict(&self, path: &str) -> bool {
+        let mut entries = self.status.entries.iter();
+        entries.any(|entry| entry.conflict && entry.path == path)
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -493,17 +502,18 @@ impl Git {
                         })
                         .collect();
                     let recent = log(&root, 12, &[]).unwrap_or_default();
-                    Ok::<_, String>((parse_status(&status), stats, stashes, recent))
+                    Ok::<_, String>((parse_status(&status), stats, stashes, recent, doing(&root)))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation == generation
-                    && let Ok((status, stats, stashes, recent)) = loaded
+                    && let Ok((status, stats, stashes, recent, doing)) = loaded
                 {
                     this.status = status;
                     this.stats = stats;
                     this.stashes = stashes;
                     this.recent = recent;
+                    this.doing = doing;
                     cx.emit(GitEvent::Changed);
                     cx.notify();
                 }
@@ -573,6 +583,43 @@ impl Git {
             }
         })
         .detach();
+    }
+}
+
+pub fn doing(root: &Path) -> Option<&'static str> {
+    let mut folder = root.join(".git");
+    if let Ok(text) = std::fs::read_to_string(&folder) {
+        folder = root.join(text.strip_prefix("gitdir:")?.trim());
+    }
+    [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply/rebasing", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ]
+    .into_iter()
+    .find(|(name, _)| folder.join(name).exists())
+    .map(|(_, doing)| doing)
+}
+
+pub fn only_lines(hunk: &Hunk, wanted: &Range<usize>) -> Hunk {
+    let (from, to) = (
+        hunk.lines.start.max(wanted.start),
+        hunk.lines.end.min(wanted.end),
+    );
+    if from >= to {
+        return hunk.clone();
+    }
+    let place = |line: usize| (hunk.base.start + line - hunk.lines.start).min(hunk.base.end);
+    Hunk {
+        lines: from..to,
+        base: place(from)..if to == hunk.lines.end {
+            hunk.base.end
+        } else {
+            place(to)
+        },
+        kind: hunk.kind,
     }
 }
 
@@ -739,6 +786,17 @@ mod tests {
         stage_changes(&root, "f", &staged, now, &hunks(&staged, now)).unwrap();
         assert_eq!(run(&root, &["show", ":f"]).unwrap(), now);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stages_single_lines() {
+        let (base, now) = ("a\nb\nc\n", "a\nB\nC\nnew\n");
+        let hunk = &hunks(base, now)[0];
+        let staged = |wanted| with_changes(base, now, &[only_lines(hunk, &wanted)]);
+        assert_eq!(staged(1..2), "a\nB\nc\n");
+        assert_eq!(staged(2..3), "a\nb\nC\n");
+        assert_eq!(staged(3..4), "a\nb\nc\nnew\n");
+        assert_eq!(staged(0..9), now);
     }
 
     #[test]

@@ -172,7 +172,7 @@ impl Workspace {
         if let Some(item) = self.items.get(self.active) {
             places.push((1, item.focus(cx)));
         }
-        if self.bottom && !self.on_problems {
+        if self.bottom && self.dock == Dock::Terminal {
             places.push((3, self.terminals.focus_handle(cx)));
         }
         if self.right {

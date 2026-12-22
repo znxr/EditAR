@@ -6,9 +6,26 @@ release that the update window links to.
 
 ## [0.1.1] - 2026-12-22
 
+### Added
+
+- **Debugger.** Pause your program, go step by step and see the values next to the code. For C, C++, Rust, Python, JavaScript, TypeScript, Go and PHP.
+- **Tests.** Run your tests and see next to each one if it passed, or why it failed. Works with Rust, Go, Python, JavaScript, TypeScript and PHP, and can show which lines your tests reach.
+- **Pull requests.** Read, comment, approve and merge GitHub pull requests without leaving the editor. Needs the GitHub CLI.
+- **Split editor.** See up to four files at once, side by side or one above another.
+- **Git conflicts.** Compare both versions and choose what to keep. If you use AI, the agent can suggest a solution for you to review.
+- **Smaller commits.** Stage only the lines you select.
+- **Find your way in the code.** Go to any function or class of the project and see where a function is called from.
+- **Hints in the code.** See types and parameter names while you read. You can turn them off in Settings.
+- **Chat summary.** With the chat at full width, see the plan of the agent, the files it changed and your previous chats.
+- **95 languages with colors.**
+  - New: PowerShell, Groovy, Gradle, CMake, Erlang, Clojure, Odin, Solidity, GDScript, XML, INI, Objective-C, Julia, OCaml, F#, Pascal, Fortran, Ada, Nim, D, Crystal, V, Verilog, VHDL, Assembly, Visual Basic, Lisp, Elm, Gleam, Haxe, GLSL, HLSL, WGSL, Fish, Batch, Tcl, Vim script, CoffeeScript, Just, Raku, Diff, reStructuredText, Pug, Twig, Handlebars, EJS, ERB, Razor, logs and ignore files.
+  - Now with colors: C++, C#, Ruby, Kotlin, Swift, Dart, SQL, Lua, Elixir, Zig, Haskell, Scala, Perl, R, Dockerfile, Terraform, GraphQL, Prisma, Protobuf, Nix, LaTeX and Makefile.
+
 ### Fixed
 
-- On Windows, agents and language servers failed to install with "The path cannot be traversed because it contains an untrusted mount point" when EditAR had been opened by its installer.
+- Agents and language tools could fail to install on Windows.
+- Some programs started by EditAR kept running after being stopped on Linux and macOS.
+- Lists with long items looked broken in the chat and in previews.
 
 ## [0.1.0] - 2026-12-21
 

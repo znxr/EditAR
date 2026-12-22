@@ -9,7 +9,8 @@ use tree_sitter::InputEdit;
 
 use crate::{
     editor::folds::Hidden,
-    editor::syntax::{self, Lang, Syntax},
+    editor::syntax::{self, Kind, Lang, Syntax},
+    language::extras::Hint,
 };
 
 const GROUP_WINDOW: Duration = Duration::from_millis(600);
@@ -64,6 +65,9 @@ pub struct Buffer {
     pub crlf: bool,
     pub pin: Option<(usize, usize)>,
     pub tracked: Vec<Option<usize>>,
+    pub hints: Vec<Hint>,
+    pub tokens: Vec<(Range<usize>, Kind)>,
+    pub breaks: Vec<usize>,
     marks: Vec<(char, usize)>,
     saved: Option<usize>,
     undo: Vec<Transaction>,
@@ -91,6 +95,9 @@ impl Buffer {
             crlf,
             pin: None,
             tracked: Vec::new(),
+            hints: Vec::new(),
+            tokens: Vec::new(),
+            breaks: Vec::new(),
             marks: Vec::new(),
             saved: Some(0),
             undo: Vec::new(),
@@ -111,6 +118,45 @@ impl Buffer {
         if let Some(last) = self.undo.last_mut() {
             last.typing = false;
         }
+    }
+
+    pub fn mark_changed(&mut self) {
+        self.saved = None;
+    }
+
+    pub fn become_like(&mut self, wanted: &Rope) {
+        let (old, new) = (self.rope.len_bytes(), wanted.len_bytes());
+        let most = old.min(new);
+        let same = self.rope.bytes().zip(wanted.bytes());
+        let mut start = same.take_while(|(a, b)| a == b).count();
+        start = self
+            .rope
+            .char_to_byte(self.rope.byte_to_char(start.min(old)));
+        let (mut a, mut b) = (self.rope.bytes_at(old), wanted.bytes_at(new));
+        let mut tail = 0;
+        while tail < most - start && a.prev() == b.prev() {
+            tail += 1;
+        }
+        let end = new - tail;
+        let whole = wanted.byte_to_char(end);
+        if wanted.char_to_byte(whole) != end {
+            tail = new - wanted.char_to_byte(whole + 1);
+        }
+        let (range, text) = (
+            start..old - tail,
+            wanted.byte_slice(start..new - tail).to_string(),
+        );
+        let place = |at: usize| match at {
+            at if at <= range.start => at,
+            at if at >= range.end => at + text.len() - range.len(),
+            _ => range.start + text.len(),
+        };
+        let after = self.selections.iter().map(|one| Selection {
+            anchor: place(one.anchor),
+            head: place(one.head),
+        });
+        let after = after.collect();
+        self.edit(vec![(range, text)], Some(after), true);
     }
 
     pub fn disk_text(&self) -> String {
@@ -296,9 +342,28 @@ impl Buffer {
                 at.min(range.start)
             }
         };
+        for at in &mut self.breaks {
+            if *at > range.start || *at == range.end && text.ends_with('\n') {
+                *at = moved(*at);
+            }
+        }
         for (_, at) in &mut self.marks {
             if *at > range.start {
                 *at = moved(*at);
+            }
+        }
+        self.hints
+            .retain(|hint| hint.at <= range.start || hint.at >= range.end);
+        for hint in &mut self.hints {
+            if hint.at > range.start {
+                hint.at = moved(hint.at);
+            }
+        }
+        self.tokens
+            .retain(|(token, _)| token.end <= range.start || token.start >= range.end);
+        for (token, _) in &mut self.tokens {
+            if token.start >= range.end {
+                *token = moved(token.start)..moved(token.end);
             }
         }
         for at in &mut self.tracked {
@@ -645,6 +710,27 @@ mod tests {
 
     fn buffer(text: &str) -> Buffer {
         Buffer::new(text, Lang::for_path("a.txt".as_ref()))
+    }
+
+    #[test]
+    fn a_twin_becomes_like_the_other() {
+        for (from, to) in [
+            ("one two", "one new two"),
+            ("ñandú é", "ñandú è"),
+            ("aaa", "aaaa"),
+            ("aaaa", "aa"),
+            ("", "x"),
+            ("x", ""),
+            ("a€b", "a₭b"),
+        ] {
+            let mut buffer = Buffer::new(from, Lang::for_path("a.txt".as_ref()));
+            buffer.selections = vec![Selection::caret(from.len())];
+            buffer.become_like(&Rope::from_str(to));
+            assert_eq!(buffer.rope.to_string(), to);
+            assert!(buffer.selections[0].head <= to.len(), "{from} {to}");
+            buffer.undo();
+            assert_eq!(buffer.rope.to_string(), from);
+        }
     }
 
     #[test]

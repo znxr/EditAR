@@ -32,6 +32,7 @@ use crate::{
     caption_buttons::CaptionButtons,
     commands::{self, Custom, RunCustom},
     cryo,
+    debug::{self, DebugEvent, Debugger},
     docker::{self, DockerPanel},
     editor::buffer::Selection,
     editor::syntax::Lang,
@@ -39,12 +40,14 @@ use crate::{
     editor::{self, Editor, EditorEvent},
     explorer::{Explorer, file_icon},
     git::compare::ComparePanel,
+    git::conflicts,
     git::diff::{DiffView, Side},
     git::graph::GitGraph,
     git::panel::GitPanel,
+    git::pulls::{PullsPanel, view::PullView},
     git::{self, Git, GitEvent},
     language::lsp::{Lsp, LspEvent, from_uri},
-    language::problems::ProblemsPanel,
+    language::problems::{Dock, ProblemsPanel},
     language::store::StoreView,
     onboarding::{Onboarding, TourEvent},
     palette::{Item as Entry, Palette, Source},
@@ -56,6 +59,7 @@ use crate::{
     settings::vscode::{self, ImportView},
     terminal::Profile,
     terminal::panel::{NewTerminal, PanelEvent, SplitDown, SplitRight, TerminalPanel},
+    tests::{self, Scope, TestEvent, Tests},
     viewer::figures,
     viewer::forms,
     viewer::image_view::{self, ImageView},
@@ -72,6 +76,7 @@ mod closing;
 pub mod folders;
 pub mod history;
 mod layout;
+mod panes;
 mod pickers;
 mod pilot;
 mod running;
@@ -86,6 +91,8 @@ gpui::actions!(
         OpenFiles,
         GoToLine,
         GoToSymbol,
+        GoToProjectSymbol,
+        ToggleInlayHints,
         OpenFolder,
         OpenFile,
         OpenRecent,
@@ -96,6 +103,12 @@ gpui::actions!(
         CloseTab,
         CloseOthers,
         CloseAll,
+        SplitEditorRight,
+        SplitEditorDown,
+        NextGroup,
+        PreviousGroup,
+        MoveToNextGroup,
+        JoinGroups,
         PinTab,
         MoveTabLeft,
         MoveTabRight,
@@ -138,6 +151,7 @@ gpui::actions!(
         ResetLayout,
         ToggleTerminal,
         ShowCompare,
+        ShowPulls,
         ShowDocker,
         OpenToolbox,
         OpenThemes,
@@ -148,6 +162,24 @@ gpui::actions!(
         RunProject,
         BuildProject,
         DebugProject,
+        StopDebugger,
+        RestartDebugger,
+        StepOver,
+        StepInto,
+        StepOut,
+        RunToCursor,
+        ToggleBreakpoint,
+        EditBreakpoint,
+        ShowDebugger,
+        ShowTests,
+        RunAllTests,
+        RunNearestTest,
+        RunFileTests,
+        RunFailedTests,
+        RepeatTests,
+        CoverTests,
+        DebugNearestTest,
+        StopTests,
         ToggleVim,
         ImportSettings,
         SelectProjectTheme,
@@ -201,6 +233,7 @@ enum Wanted {
 enum Item {
     Editor(Entity<Editor>),
     Diff(Entity<DiffView>),
+    Pull(Entity<PullView>),
     Graph(Entity<GitGraph>),
     Settings(Entity<SettingsView>),
     Log(Entity<LogView>),
@@ -217,6 +250,7 @@ impl Item {
         match self {
             Self::Editor(view) => view.focus_handle(cx),
             Self::Diff(view) => view.focus_handle(cx),
+            Self::Pull(view) => view.focus_handle(cx),
             Self::Graph(view) => view.focus_handle(cx),
             Self::Settings(view) => view.focus_handle(cx),
             Self::Log(view) => view.focus_handle(cx),
@@ -277,6 +311,11 @@ impl Item {
                 IconName::GitCompare,
                 Color::Info,
             ),
+            Self::Pull(view) => (
+                view.read(cx).title(),
+                IconName::GitPullRequest,
+                Color::Success,
+            ),
             Self::Graph(view) => match &view.read(cx).file {
                 Some(file) => {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -303,16 +342,18 @@ enum Panel {
     Search,
     Git,
     Compare,
+    Pulls,
     Api,
     Docker,
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Explorer, "Explorer"),
         (Self::Search, "Search"),
         (Self::Git, "Git"),
         (Self::Compare, "Compare"),
+        (Self::Pulls, "Pulls"),
         (Self::Api, "Api"),
         (Self::Docker, "Docker"),
     ];
@@ -343,13 +384,16 @@ pub struct Workspace {
     api_panel: Entity<ApiPanel>,
     agent: Entity<AgentPanel>,
     compare: Entity<ComparePanel>,
+    pulls: Entity<PullsPanel>,
     docker: Entity<DockerPanel>,
     terminals: Entity<TerminalPanel>,
     bottom: bool,
     calm: Option<(bool, bool, bool)>,
     pilot: pilot::Pilot,
     problems: Entity<ProblemsPanel>,
-    on_problems: bool,
+    pub debugger: Entity<Debugger>,
+    tests: Entity<Tests>,
+    dock: Dock,
     pressed: Option<gpui::Keystroke>,
     tour: Option<Entity<Onboarding>>,
     jobs: Vec<Entity<ImportView>>,
@@ -357,6 +401,7 @@ pub struct Workspace {
     trail_at: usize,
     pub compare_from: Option<PathBuf>,
     items: Vec<Item>,
+    panes: panes::Panes,
     pinned: usize,
     update_open: bool,
     asking_trust: bool,
@@ -429,7 +474,13 @@ impl Workspace {
             agent.window = window.window_handle().downcast()
         });
         let compare = cx.new(|cx| ComparePanel::new(git.clone(), cx));
+        let pulls = cx.new(|cx| PullsPanel::new(git.clone(), cx));
+        agent.update(cx, |agent, cx| {
+            agent.set_place(git.clone(), pulls.clone(), cx)
+        });
         let docker = cx.new(DockerPanel::new);
+        let debugger = cx.new(Debugger::new);
+        let tests = cx.new(Tests::new);
         let panel = settings::text("sidebar_panel", cx);
         let panel = Panel::ALL
             .iter()
@@ -438,11 +489,16 @@ impl Workspace {
         let running = terminals.downgrade();
         let keys = cx.entity().downgrade();
         let subscriptions = vec![
+            cx.subscribe_in(&debugger, window, Self::on_debug),
+            cx.subscribe_in(&tests, window, Self::on_tests),
+            cx.observe(&debugger, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &terminals,
                 window,
                 |this, _, event, window, cx| match event {
-                    PanelEvent::Empty if !this.on_problems => this.hide_terminal(window, cx),
+                    PanelEvent::Empty if this.dock == Dock::Terminal => {
+                        this.hide_terminal(window, cx)
+                    }
                     PanelEvent::Empty => {}
                 },
             ),
@@ -535,6 +591,7 @@ impl Workspace {
             api_panel,
             agent,
             items: Vec::new(),
+            panes: Default::default(),
             pinned: 0,
             update_open: false,
             asking_trust: false,
@@ -548,13 +605,16 @@ impl Workspace {
             left: settings::flag("sidebar_open", cx),
             right: settings::flag("agent_open", cx) && settings::flag("ai", cx),
             compare,
+            pulls,
             docker,
             terminals,
             bottom: false,
             calm: None,
             pilot: Default::default(),
             problems: cx.new(ProblemsPanel::new),
-            on_problems: false,
+            debugger,
+            tests,
+            dock: Dock::Terminal,
             pressed: None,
             tour: None,
             jobs: Vec::new(),
@@ -594,7 +654,7 @@ impl Workspace {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.root.is_none() && self.items.is_empty()
+        self.root.is_none() && self.items.is_empty() && !self.is_split()
     }
 
     pub fn open_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -615,24 +675,8 @@ impl Workspace {
         }
         self.turn_to(&root, window, cx);
         let restore = settings::flag("restore_tabs", cx);
-        let pinned = session["pinned"].as_u64().unwrap_or(0) as usize;
-        for (at, file) in session["tabs"]
-            .as_array()
-            .filter(|_| restore)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .enumerate()
-        {
-            if Path::new(file).is_file() {
-                self.open(file.into(), None, window, cx);
-                self.pinned += (at < pinned) as usize;
-            }
-        }
-        self.pinned = self.pinned.min(self.items.len());
-        let active = session["active"].as_u64().unwrap_or(0) as usize;
-        if active < self.items.len() {
-            self.activate(active, window, cx);
+        if restore {
+            self.restore_panes(&session, window, cx);
         }
         self.recover(false, window, cx);
         folders::note_recent(&root);
@@ -702,7 +746,7 @@ impl Workspace {
     }
 
     pub fn reload_editors(&mut self, paths: Option<&HashSet<PathBuf>>, cx: &mut Context<Self>) {
-        for item in &self.items {
+        for item in self.all_items() {
             if let Item::Image(view) = item {
                 view.update(cx, |view, cx| view.refresh(cx));
             }
@@ -778,8 +822,7 @@ impl Workspace {
     }
 
     fn editors(&self) -> Vec<Entity<Editor>> {
-        self.items
-            .iter()
+        self.all_items()
             .filter_map(|item| match item {
                 Item::Editor(editor) => Some(editor.clone()),
                 _ => None,
@@ -906,6 +949,9 @@ impl Workspace {
         let editor = cx.new(|cx| Editor::new(Some(path), text, lsp, git, cx));
         forms::attach(&editor, cx);
         preview::attach(&editor, cx);
+        conflicts::attach(&editor, cx);
+        debug::attach(&editor, &self.debugger, cx);
+        tests::attach(&editor, &self.tests, cx);
         editor
     }
 
@@ -943,6 +989,10 @@ impl Workspace {
         self.pilot_learn(&path, &text);
         let editor = self.build_editor(path, &text, cx);
         self.add_editor(editor, window, cx);
+        let twin = self.twin_of(&self.active_editor(), cx);
+        if let (Some(twin), Some(editor)) = (twin, self.active_editor()) {
+            editor.update(cx, |editor, cx| editor.copy_from(&twin, cx));
+        }
         self.go_to(target, cx);
     }
 
@@ -1179,8 +1229,8 @@ impl Workspace {
         self.reveal_panel(Panel::Search, window, cx);
     }
 
-    fn view_choice(&self, cx: &App) -> Option<(&'static str, bool)> {
-        match self.items.get(self.active)? {
+    fn view_choice(item: &Item, cx: &App) -> Option<(&'static str, bool)> {
+        match item {
             Item::Log(_) => Some(("List", true)),
             Item::Editor(editor) => {
                 let editor = editor.read(cx);
@@ -1256,7 +1306,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            EditorEvent::Mirrored => {}
             EditorEvent::Changed => {
+                conflicts::attach(editor, cx);
+                self.mirror(editor, cx);
                 self.pilot_typed(editor, window, cx);
                 self.hold_draft(editor, cx);
                 if settings::text("auto_save", cx) == "After a delay" {
@@ -1270,9 +1323,13 @@ impl Workspace {
                 cx.notify()
             }
             EditorEvent::Saved => {
+                self.mirror(editor, cx);
                 self.pilot_saved(editor, window, cx);
                 self.drop_draft(editor, cx);
                 self.find_runs(cx);
+                if let Some(path) = editor.read(cx).path.clone() {
+                    self.tests.update(cx, |tests, cx| tests.saved(&path, cx));
+                }
                 editor
                     .read(cx)
                     .git
@@ -1555,6 +1612,39 @@ impl Workspace {
         let git = self.git.clone();
         let view = cx.new(|cx| DiffView::new(title, path, root, left, right, &git, cx));
         self.add(Item::Diff(view), window, cx);
+    }
+
+    pub fn open_pull(
+        &mut self,
+        view: Entity<PullView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = self.items.iter();
+        match items.position(|item| matches!(item, Item::Pull(open) if *open == view)) {
+            Some(ix) => self.activate(ix, window, cx),
+            None => self.add(Item::Pull(view), window, cx),
+        }
+    }
+
+    pub fn show_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_panel(Panel::Pulls, window, cx);
+    }
+
+    pub fn open_review(
+        &mut self,
+        path: PathBuf,
+        left: Side,
+        right: Side,
+        (pull, name): (Entity<PullView>, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let note = format!("#{}", pull.read(cx).number);
+        self.open_diff(path, &note, left, right, window, cx);
+        if let Some(Item::Diff(view)) = self.items.get(self.active) {
+            view.update(cx, |view, cx| view.review(pull, name, cx));
+        }
     }
 
     pub fn open_graph(
@@ -1907,12 +1997,34 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Run: Start the project or this file", Play, RunProject;
         "Run: Build the project", Hammer, BuildProject;
         "Run: Debug the project or this file", Bug, DebugProject;
+        "Test: Show the tests", Flask, ShowTests;
+        "Test: Run every test", Play, RunAllTests;
+        "Test: Run the test at the cursor", Play, RunNearestTest;
+        "Test: Run the tests in this file", Play, RunFileTests;
+        "Test: Run the failed tests", Refresh, RunFailedTests;
+        "Test: Repeat the last run", Refresh, RepeatTests;
+        "Test: Run every test with coverage", Gauge, CoverTests;
+        "Test: Debug the test at the cursor", Bug, DebugNearestTest;
+        "Test: Stop", Stop, StopTests;
+        "Debug: Show the debugger", Bug, ShowDebugger;
+        "Debug: Add or remove a breakpoint", Stop, ToggleBreakpoint;
+        "Debug: Stop here only when…", Filter, EditBreakpoint;
+        "Debug: Step over", StepOver, StepOver;
+        "Debug: Step into", StepInto, StepInto;
+        "Debug: Step out", StepOut, StepOut;
+        "Debug: Run to the cursor", Play, RunToCursor;
+        "Debug: Restart", Refresh, RestartDebugger;
+        "Debug: Stop", Stop, StopDebugger;
         "Vim mode: Turn on or off", Keyboard, ToggleVim;
         "Vim: Every key and command", HelpCircle, VimHelp;
         "Focus mode", Eye, ToggleFocusMode;
         "Go to file", Search, OpenFiles;
         "Go to line", Hash, GoToLine;
         "Go to symbol in file", Function, GoToSymbol;
+        "Go to symbol in the project", Function, GoToProjectSymbol;
+        "Show what calls this", ListTree, editor::ShowCallers;
+        "Show what this calls", ListTree, editor::ShowCalls;
+        "Toggle inlay hints", Type, ToggleInlayHints;
         "Go to definition", ArrowUpRight, editor::GoToDefinition;
         "Find references", ListTree, editor::FindReferences;
         "Go to matching bracket", Braces, editor::GoToBracket;
@@ -1959,6 +2071,12 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Close other tabs", Close, CloseOthers;
         "Close all tabs", Close, CloseAll;
         "Reopen closed tab", Undo, ReopenTab;
+        "Split editor right", Columns2, SplitEditorRight;
+        "Split editor down", PanelBottom, SplitEditorDown;
+        "Next editor group", ArrowRight, NextGroup;
+        "Previous editor group", ArrowLeft, PreviousGroup;
+        "Move file to the next group", ArrowLeftRight, MoveToNextGroup;
+        "Join editor groups", Maximize, JoinGroups;
         "Pin or unpin tab", Pin, PinTab;
         "Move tab left", ArrowLeft, MoveTabLeft;
         "Move tab right", ArrowRight, MoveTabRight;
@@ -1984,6 +2102,11 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Git: Previous change", ArrowUp, editor::PreviousChange;
         "Git: Stage this change", Plus, editor::StageChange;
         "Git: Revert change", RotateCcw, editor::RevertChange;
+        "Git: Next conflict", ArrowDown, conflicts::NextConflict;
+        "Git: Previous conflict", ArrowUp, conflicts::PreviousConflict;
+        "Git: Keep the current lines of the conflict", Check, conflicts::KeepCurrent;
+        "Git: Keep the incoming lines of the conflict", Check, conflicts::KeepIncoming;
+        "Git: Keep both sides of the conflict", Check, conflicts::KeepBoth;
         "Git: Toggle inline blame", User, ToggleBlame;
         "API client", Send, ShowApi;
         "Terminal: Toggle", Terminal, ToggleTerminal;
@@ -1991,6 +2114,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Terminal: Split right", Columns2, SplitRight;
         "Terminal: Split down", PanelBottom, SplitDown;
         "Git: Compare with a branch", GitCompare, ShowCompare;
+        "Git: Pull requests", GitPullRequest, ShowPulls;
         "Docker: Show containers", Layers, ShowDocker;
         "Toolbox", Wrench, OpenToolbox;
         "Themes: Browse, create and import", Palette, OpenThemes;
@@ -2093,6 +2217,7 @@ impl Render for Workspace {
                 Panel::Git => self.git_panel.clone().into(),
                 Panel::Api => self.api_panel.clone().into(),
                 Panel::Compare => self.compare.clone().into(),
+                Panel::Pulls => self.pulls.clone().into(),
                 Panel::Docker => self.docker.clone().into(),
             };
             let choice = self.render_folder_choice(cx);
@@ -2206,7 +2331,13 @@ impl Render for Workspace {
                 )
                 .child(div().occlude().child(modal.view.clone()))
         });
-        let root = div().key_context("Workspace").track_focus(&self.focus);
+        let root = div()
+            .key_context(if self.debugger.read(cx).is_active() {
+                "Workspace Debugging"
+            } else {
+                "Workspace"
+            })
+            .track_focus(&self.focus);
         let shell = handle!(root, cx,
             OpenFiles => |this, window, cx| this.open_files("", window, cx),
             FocusNext => |this, window, cx| if this.modal.is_none() { ui::move_focus(true, &this.focus, window, cx) },
@@ -2214,6 +2345,7 @@ impl Render for Workspace {
             OpenPalette => |this, window, cx| this.open_files(">", window, cx),
             GoToLine => |this, window, cx| this.open_files(":", window, cx),
             GoToSymbol => |this, window, cx| this.pick_symbol(window, cx),
+            GoToProjectSymbol => |this, window, cx| this.pick_project_symbol(window, cx),
             OpenFolder => |this, window, cx| this.pick_paths(true, Self::enter, window, cx),
             AddFolder => |this, window, cx| this.pick_paths(true, Self::add_folder, window, cx),
             SwitchFolder => |this, window, cx| this.pick_folder(false, window, cx),
@@ -2237,6 +2369,12 @@ impl Render for Workspace {
             MoveTabRight => |this, _window, cx| this.shift_tab(1, cx),
             MoveTabToStart => |this, _window, cx| this.shift_tab(isize::MIN, cx),
             MoveTabToEnd => |this, _window, cx| this.shift_tab(isize::MAX, cx),
+            SplitEditorRight => |this, window, cx| this.split(false, window, cx),
+            SplitEditorDown => |this, window, cx| this.split(true, window, cx),
+            NextGroup => |this, window, cx| this.step_pane(1, window, cx),
+            PreviousGroup => |this, window, cx| this.step_pane(this.panes.others.len(), window, cx),
+            MoveToNextGroup => |this, window, cx| this.send_to_pane(false, window, cx),
+            JoinGroups => |this, window, cx| this.join_panes(window, cx),
             CloseOthers => |this, window, cx| this.close_many(Some(this.active), window, cx),
             CloseAll => |this, window, cx| this.close_many(None, window, cx),
             ReopenTab => |this, window, cx| if let Some(path) = this.closed.pop() { this.open(path, None, window, cx) },
@@ -2248,7 +2386,7 @@ impl Render for Workspace {
             ToggleSidebar => |this, window, cx| if this.left { this.hide_panel(window, cx) } else { this.reveal_panel(this.panel, window, cx) },
             ZoomAgent => |this, window, cx| {
                 if !this.right { this.toggle_agent(window, cx) }
-                this.agent.update(cx, |agent, cx| { agent.zoomed = !agent.zoomed; cx.notify() });
+                this.agent.update(cx, |agent, cx| { agent.zoomed = !agent.zoomed; agent.look_around(cx); cx.notify() });
                 window.focus(&this.agent.focus_handle(cx));
                 cx.notify()
             },
@@ -2264,13 +2402,14 @@ impl Render for Workspace {
             ToggleTerminal => |this, window, cx| this.toggle_terminal(window, cx),
             NewTerminal => |this, window, cx| {
                 this.bottom = true;
-                this.on_problems = false;
+                this.dock = Dock::Terminal;
                 this.terminals.update(cx, |terminals, cx| terminals.open(None, None, None, None, window, cx));
                 cx.notify()
             },
             SplitRight => |this, window, cx| { this.show_terminal(window, cx); this.terminals.update(cx, |terminals, cx| terminals.split(false, window, cx)) },
             SplitDown => |this, window, cx| { this.show_terminal(window, cx); this.terminals.update(cx, |terminals, cx| terminals.split(true, window, cx)) },
             ShowCompare => |this, window, cx| this.show_panel(Panel::Compare, window, cx),
+            ShowPulls => |this, window, cx| this.show_panel(Panel::Pulls, window, cx),
             ShowDocker => |this, window, cx| if docker::enabled(cx) { this.show_panel(Panel::Docker, window, cx) } else { this.toast("Docker was not found. You can turn this on in Settings › Terminal and Docker.", false, cx) },
             OpenToolbox => |this, window, cx| this.open_toolbox(None, window, cx),
             OpenThemes => |this, window, cx| this.open_themes(false, window, cx),
@@ -2336,7 +2475,36 @@ impl Render for Workspace {
             },
             RunProject => |this, w, cx| { this.start(Wanted::Run, w, cx) },
             BuildProject => |this, w, cx| { this.start(Wanted::Build, w, cx) },
-            DebugProject => |this, w, cx| { this.start(Wanted::Debug, w, cx) },
+            DebugProject => |this, w, cx| { this.debug_or_go_on(w, cx) },
+            StopDebugger => |this, _w, cx| this.debugger.update(cx, |debugger, cx| debugger.close(cx)),
+            RestartDebugger => |this, _w, cx| this.debugger.update(cx, |debugger, cx| debugger.restart(cx)),
+            StepOver => |this, _w, cx| this.debugger.update(cx, |debugger, cx| debugger.go("next", cx)),
+            StepInto => |this, _w, cx| this.debugger.update(cx, |debugger, cx| debugger.go("stepIn", cx)),
+            StepOut => |this, _w, cx| this.debugger.update(cx, |debugger, cx| debugger.go("stepOut", cx)),
+            RunToCursor => |this, _w, cx| if let Some((path, line, _)) = this.spot(cx) {
+                this.debugger.update(cx, |debugger, cx| debugger.run_to(&path, line - 1, cx))
+            },
+            ToggleBreakpoint => |this, _w, cx| if let Some((path, line, _)) = this.spot(cx) {
+                if debug::can_break(&path) {
+                    this.debugger.update(cx, |debugger, cx| debugger.toggle_break(&path, line - 1, cx))
+                } else {
+                    this.toast("Programs cannot stop in this kind of file", false, cx)
+                }
+            },
+            EditBreakpoint => |this, window, cx| this.edit_breakpoint(window, cx),
+            ShowDebugger => |this, window, cx| this.show_debugger(window, cx),
+            ShowTests => |this, window, cx| this.show_tests(window, cx),
+            RunAllTests => |this, _w, cx| this.run_tests(|_, _| Some(Scope::All), false, cx),
+            CoverTests => |this, _w, cx| this.run_tests(|_, _| Some(Scope::All), true, cx),
+            RunFailedTests => |this, _w, cx| this.run_tests(|_, _| Some(Scope::Failed), false, cx),
+            RunFileTests => |this, _w, cx| this.run_tests(|this, cx| this.active_path(cx).filter(|path| tests::find::may_hold_tests(path)).map(Scope::File), false, cx),
+            RunNearestTest => |this, _w, cx| this.run_tests(Self::nearest_test, false, cx),
+            RepeatTests => |this, _w, cx| this.tests.update(cx, |tests, cx| tests.repeat(cx)),
+            StopTests => |this, _w, cx| this.tests.update(cx, |tests, cx| tests.stop(cx)),
+            DebugNearestTest => |this, _w, cx| match this.nearest_test(cx) {
+                Some(Scope::Test(path, group, name)) => this.tests.update(cx, |tests, cx| tests.launch(&path, &group, &name, cx)),
+                _ => this.toast("There is no test here", false, cx),
+            },
             ToggleVim => |this, _w, cx| {
                 let on = !settings::flag("vim", cx);
                 settings::set("vim", json!(on), cx);
@@ -2363,6 +2531,12 @@ impl Render for Workspace {
             TrustProject => |this, window, cx| this.ask_trust(window, cx),
             RestartServers => |this, _w, cx| this.folders.iter().for_each(|folder| folder.lsp.update(cx, |lsp, cx| lsp.restart(cx))),
             ToggleBlame => |_this, _w, cx| settings::toggle("inline_blame", cx),
+            ToggleInlayHints => |this, _w, cx| {
+                settings::toggle("inlay_hints", cx);
+                for editor in this.editors() {
+                    editor.update(cx, |editor, cx| editor.refresh_extras(cx));
+                }
+            },
             ToggleFrameMeter => |_this, _w, cx| settings::toggle("frame_meter", cx),
             MoveSidebar => |_this, _w, cx| swap_side("sidebar_side", cx),
             MoveAgent => |_this, _w, cx| swap_side("agent_side", cx),

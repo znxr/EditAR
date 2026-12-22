@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
+    net::TcpStream,
     path::Path,
     process::{Child, Stdio},
     sync::{
@@ -25,6 +26,7 @@ const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 pub enum Framing {
     Header,
     Lines,
+    Debug,
 }
 
 pub enum Incoming {
@@ -112,18 +114,46 @@ impl Rpc {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut stdin = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let stdin = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let stderr = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        Ok(Self::wire(stdin, stdout, stderr, Some(child), framing))
+    }
+
+    pub fn connect(
+        stream: TcpStream,
+        child: Option<Child>,
+    ) -> io::Result<(Self, UnboundedReceiver<Incoming>)> {
+        stream.set_nodelay(true)?;
+        let input = stream.try_clone()?;
+        Ok(Self::wire(
+            stream,
+            input,
+            io::empty(),
+            child,
+            Framing::Debug,
+        ))
+    }
+
+    fn wire(
+        mut stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        stderr: impl Read + Send + 'static,
+        child: Option<Child>,
+        framing: Framing,
+    ) -> (Self, UnboundedReceiver<Incoming>) {
         let (out, outgoing) = mpsc::channel::<Value>();
         let (events, incoming) = unbounded();
         let pending = Pending::default();
 
         thread::spawn(move || {
             for message in outgoing {
-                let body = message.to_string();
+                let body = match framing {
+                    Framing::Debug => to_debug(message).to_string(),
+                    _ => message.to_string(),
+                };
                 let sent = match framing {
-                    Framing::Header => {
+                    Framing::Header | Framing::Debug => {
                         write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len())
                     }
                     Framing::Lines => writeln!(stdin, "{body}"),
@@ -148,7 +178,12 @@ impl Rpc {
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             while let Ok(message) = read(&mut reader, framing) {
-                let Some(message) = message else { continue };
+                let Some(mut message) = message else {
+                    continue;
+                };
+                if framing == Framing::Debug {
+                    message = from_debug(message);
+                }
                 let method = message["method"].as_str().map(str::to_string);
                 let sent = match (method, message.get("id")) {
                     (Some(method), id) => {
@@ -187,9 +222,9 @@ impl Rpc {
             out,
             pending,
             next: AtomicU64::new(1),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(child),
         };
-        Ok((Self(Arc::new(inner)), incoming))
+        (Self(Arc::new(inner)), incoming)
     }
 
     pub fn request(&self, method: &str, params: Value) -> impl Future<Output = Reply> + use<> {
@@ -216,6 +251,41 @@ impl Rpc {
     fn send(&self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
         let _ = self.0.out.send(message);
+    }
+}
+
+fn to_debug(mut message: Value) -> Value {
+    let (id, method) = (message["id"].take(), message["method"].take());
+    if !method.is_null() {
+        return json!({ "seq": id, "type": "request", "command": method, "arguments": message["params"].take() });
+    }
+    let failure = message["error"]["message"].take();
+    json!({ "seq": 0, "type": "response", "request_seq": id[0], "command": id[1], "success": failure.is_null(), "message": failure, "body": message["result"].take() })
+}
+
+fn from_debug(mut message: Value) -> Value {
+    match message["type"].as_str() {
+        Some("event") => {
+            json!({ "method": message["event"].take(), "params": message["body"].take() })
+        }
+        Some("request") => {
+            json!({ "id": [message["seq"], message["command"]], "method": message["command"], "params": message["arguments"].take() })
+        }
+        _ if message["success"] == true => {
+            json!({ "id": message["request_seq"], "result": message["body"].take() })
+        }
+        _ => {
+            let error = &message["body"]["error"];
+            let mut text = error["format"]
+                .as_str()
+                .or(message["message"].as_str())
+                .unwrap_or("it was refused")
+                .to_string();
+            for (name, value) in error["variables"].as_object().into_iter().flatten() {
+                text = text.replace(&format!("{{{name}}}"), value.as_str().unwrap_or_default());
+            }
+            json!({ "id": message["request_seq"], "error": { "message": text } })
+        }
     }
 }
 
@@ -284,6 +354,20 @@ mod tests {
                 default => true,
             }
         }));
+    }
+
+    #[test]
+    fn debug_messages() {
+        let sent = to_debug(json!({ "id": 3, "method": "next", "params": { "threadId": 1 } }));
+        assert_eq!(sent["command"], "next");
+        assert_eq!(sent["arguments"]["threadId"], 1);
+        let asked = from_debug(json!({ "seq": 9, "type": "request", "command": "runInTerminal" }));
+        let answer = to_debug(json!({ "id": asked["id"], "result": { "processId": 4 } }));
+        assert_eq!(answer["request_seq"], 9);
+        assert_eq!(answer["command"], "runInTerminal");
+        assert_eq!(answer["success"], true);
+        let refused = json!({ "type": "response", "request_seq": 3, "success": false, "message": "no", "body": { "error": { "format": "no {file}", "variables": { "file": "a.c" } } } });
+        assert_eq!(from_debug(refused)["error"]["message"], "no a.c");
     }
 
     #[test]

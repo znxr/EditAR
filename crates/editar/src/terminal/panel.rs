@@ -547,7 +547,10 @@ impl Render for TerminalPanel {
                     .bg(colors.tab_bar)
                     .border_b_1()
                     .border_color(colors.border_variant)
-                    .child(crate::language::problems::dock_tabs(false, cx))
+                    .child(crate::language::problems::dock_tabs(
+                        crate::language::problems::Dock::Terminal,
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .id("terminal-tabs")

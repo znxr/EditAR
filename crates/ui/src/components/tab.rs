@@ -21,6 +21,7 @@ pub struct Tab {
     icon: Option<(IconName, Color)>,
     worker: Option<(IconName, bool)>,
     active: bool,
+    quiet: bool,
     dirty: bool,
     pinned: bool,
     on_click: Option<ClickHandler>,
@@ -36,6 +37,7 @@ impl Tab {
             icon: None,
             worker: None,
             active: false,
+            quiet: false,
             dirty: false,
             on_click: None,
             on_close: None,
@@ -56,6 +58,11 @@ impl Tab {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -164,15 +171,13 @@ impl RenderOnce for Tab {
                 }
             })
             .when(self.active, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(colors.accent),
-                )
+                this.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(
+                    if self.quiet {
+                        colors.border
+                    } else {
+                        colors.accent
+                    },
+                ))
             })
             .when_some(self.icon, |this, (icon, color)| {
                 this.child(Icon::new(icon).size(IconSize::Small).color(color))

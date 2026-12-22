@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod prose;
+mod summary;
 
 use std::{
     cell::Cell,
@@ -185,6 +186,9 @@ pub struct AgentPanel {
     edits_open: bool,
     usage: Option<(u64, u64)>,
     pub zoomed: bool,
+    place: Option<summary::Place>,
+    unrolled: [bool; 3],
+    summary_scroll: gpui::ScrollHandle,
     commands: Vec<(String, String)>,
     logins: Vec<(String, SharedString)>,
     files: Vec<PathBuf>,
@@ -260,6 +264,9 @@ impl AgentPanel {
             edits_open: false,
             usage: None,
             zoomed: false,
+            place: None,
+            unrolled: [false; 3],
+            summary_scroll: gpui::ScrollHandle::new(),
             commands: Vec::new(),
             logins: Vec::new(),
             files: Vec::new(),
@@ -2761,7 +2768,9 @@ impl AgentPanel {
                         this.popup = None;
                         cx.notify();
                     }))
-                    .children(self.render_edits(cx))
+                    .when(!self.has_summary(window, cx), |this| {
+                        this.children(self.render_edits(cx))
+                    })
                     .children(self.queued.iter().enumerate().map(|(ix, (text, ..))| {
                         h_flex()
                             .w_full()
@@ -3068,6 +3077,20 @@ impl AgentPanel {
                         this.input.read(cx).focus(window);
                     })),
             )
+            .when(self.zoomed, |this| {
+                let shown = settings::flag("agent_summary", cx);
+                this.child(
+                    IconButton::new("agent-summary-toggle", IconName::PanelRight)
+                        .size(ButtonSize::Compact)
+                        .selected(shown)
+                        .tooltip(if shown {
+                            "Hide the summary"
+                        } else {
+                            "Show the summary"
+                        })
+                        .on_click(|_, _, cx| settings::toggle("agent_summary", cx)),
+                )
+            })
             .child(
                 IconButton::new(
                     "agent-zoom",
@@ -3573,62 +3596,74 @@ impl Render for AgentPanel {
             }))
             .child(self.render_header(cx))
             .child(
-                div()
-                    .relative()
+                h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .child(
-                        v_flex()
-                            .id("agent-words")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom(self.dock.get())
-                            .track_focus(&self.words)
-                            .on_key_down(cx.listener(Self::words_key))
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::words_down))
-                            .on_mouse_down(MouseButton::Right, cx.listener(Self::words_menu))
-                            .on_mouse_move(cx.listener(Self::words_drag))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| this.dragging = false),
-                            )
-                            .map(|this| {
-                                if self.entries.is_empty() {
-                                    return this.child(self.render_empty(cx));
-                                }
-                                this.child(
-                                    list(
-                                        self.list.clone(),
-                                        cx.processor(|this, ix: usize, window, cx| {
-                                            this.render_entry(ix, window, cx)
-                                        }),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                v_flex()
+                                    .id("agent-words")
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom(self.dock.get())
+                                    .track_focus(&self.words)
+                                    .on_key_down(cx.listener(Self::words_key))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::words_down))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(Self::words_menu),
                                     )
-                                    .size_full(),
-                                )
-                            })
-                            .when(hidden > px(4.), |this| {
-                                let fade = linear_gradient(
-                                    180.,
-                                    linear_color_stop(solid.opacity(0.), 0.),
-                                    linear_color_stop(solid, 1.),
-                                );
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .h(px(40.))
-                                        .opacity((hidden / px(32.)).min(1.))
-                                        .bg(fade),
-                                )
-                            })
-                            .children(self.render_pill(cx)),
+                                    .on_mouse_move(cx.listener(Self::words_drag))
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, _| this.dragging = false),
+                                    )
+                                    .map(|this| {
+                                        if self.entries.is_empty() {
+                                            return this.child(self.render_empty(cx));
+                                        }
+                                        this.child(
+                                            list(
+                                                self.list.clone(),
+                                                cx.processor(|this, ix: usize, window, cx| {
+                                                    this.render_entry(ix, window, cx)
+                                                }),
+                                            )
+                                            .size_full(),
+                                        )
+                                    })
+                                    .when(hidden > px(4.), |this| {
+                                        let fade = linear_gradient(
+                                            180.,
+                                            linear_color_stop(solid.opacity(0.), 0.),
+                                            linear_color_stop(solid, 1.),
+                                        );
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .bottom_0()
+                                                .h(px(40.))
+                                                .opacity((hidden / px(32.)).min(1.))
+                                                .bg(fade),
+                                        )
+                                    })
+                                    .children(self.render_pill(cx)),
+                            )
+                            .child(self.render_composer(window, cx)),
                     )
-                    .child(self.render_composer(window, cx)),
+                    .when(self.has_summary(window, cx), |this| {
+                        this.child(self.render_summary(cx))
+                    }),
             )
             .child(
                 drop_hint().group_drag_over::<ExternalPaths>("agent-drop", |style| style.visible()),

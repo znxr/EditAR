@@ -5,6 +5,7 @@ pub(super) struct Folder {
     pub git: Entity<Git>,
     git_panel: Entity<GitPanel>,
     compare: Entity<ComparePanel>,
+    pulls: Entity<PullsPanel>,
     pub api: Entity<ApiStore>,
     api_panel: Entity<ApiPanel>,
     pub lsp: Entity<Lsp>,
@@ -200,6 +201,10 @@ impl Workspace {
         self.spare = Self::watch_store(&self.git, &self.api, window, cx);
         self.git_panel = cx.new(|cx| GitPanel::new(self.git.clone(), cx));
         self.compare = cx.new(|cx| ComparePanel::new(self.git.clone(), cx));
+        self.pulls = cx.new(|cx| PullsPanel::new(self.git.clone(), cx));
+        self.agent.update(cx, |agent, cx| {
+            agent.set_place(self.git.clone(), self.pulls.clone(), cx)
+        });
         self.api_panel = cx.new(|cx| ApiPanel::new(self.api.clone(), cx));
     }
 
@@ -211,6 +216,7 @@ impl Workspace {
         if !self.folders.is_empty() {
             self.compare
                 .update(cx, |compare, _| compare.visible = false);
+            self.pulls.update(cx, |pulls, _| pulls.visible = false);
             self.refresh_parts(window, cx);
         }
         self.git
@@ -230,7 +236,7 @@ impl Workspace {
                     text.contains("stopped") || text.contains("could not"),
                     cx,
                 ),
-                LspEvent::Diagnostics => cx.notify(),
+                LspEvent::Diagnostics | LspEvent::Refresh => cx.notify(),
             },
         ));
         subscriptions.push(cx.observe(&lsp, |_, _, cx| cx.notify()));
@@ -239,6 +245,7 @@ impl Workspace {
             git: self.git.clone(),
             git_panel: self.git_panel.clone(),
             compare: self.compare.clone(),
+            pulls: self.pulls.clone(),
             api: self.api.clone(),
             api_panel: self.api_panel.clone(),
             lsp,
@@ -351,6 +358,9 @@ impl Workspace {
             .update(cx, |explorer, cx| explorer.set_folders(repositories, cx));
         self.problems
             .update(cx, |problems, cx| problems.set_servers(servers, cx));
+        let first = self.folders.first().map(|folder| folder.root.clone());
+        self.debugger
+            .update(cx, |debugger, cx| debugger.set_root(first.as_deref(), cx));
         let roots = self
             .folders
             .iter()
@@ -358,6 +368,8 @@ impl Workspace {
             .collect();
         self.agent
             .update(cx, |agent, cx| agent.set_folders(roots, cx));
+        self.tests
+            .update(cx, |tests, cx| tests.set_folders(named.clone(), cx));
         self.search
             .update(cx, |search, cx| search.set_folders(named, cx));
     }
@@ -373,15 +385,20 @@ impl Workspace {
         let focused = self.left && self.panel_focus(cx).contains_focused(window, cx);
         self.compare
             .update(cx, |compare, _| compare.visible = false);
+        self.pulls.update(cx, |pulls, _| pulls.visible = false);
         (self.root, self.lsp) = (Some(folder.root.clone()), Some(folder.lsp.clone()));
-        (self.git, self.git_panel, self.compare) = (
+        (self.git, self.git_panel, self.compare, self.pulls) = (
             folder.git.clone(),
             folder.git_panel.clone(),
             folder.compare.clone(),
+            folder.pulls.clone(),
         );
         (self.api, self.api_panel) = (folder.api.clone(), folder.api_panel.clone());
+        self.agent.update(cx, |agent, cx| {
+            agent.set_place(self.git.clone(), self.pulls.clone(), cx)
+        });
         settings::enter(Some(root), cx);
-        window.set_window_title(&format!("{} - EditAR", self.labels()[self.here()]));
+        window.set_window_title(&format!("{} - {}", self.labels()[self.here()], ui::NAME));
         self.docker.update(cx, |docker, cx| {
             docker.set_root(Some(root.to_path_buf()), cx)
         });
@@ -403,6 +420,11 @@ impl Workspace {
     ) {
         let root = match item {
             Item::Graph(view) => self
+                .folders
+                .iter()
+                .find(|folder| folder.git == view.read(cx).git)
+                .map(|folder| folder.root.clone()),
+            Item::Pull(view) => self
                 .folders
                 .iter()
                 .find(|folder| folder.git == view.read(cx).git)
@@ -488,8 +510,7 @@ impl Workspace {
         self.pilot.stop();
         let (git, api) = (self.folders[at].git.clone(), self.folders[at].api.clone());
         let paths: Vec<_> = self
-            .items
-            .iter()
+            .all_items()
             .filter_map(|item| item.path(cx))
             .filter(|path| self.folder_of(path).is_some_and(|own| &*own == root))
             .collect();
@@ -499,14 +520,18 @@ impl Workspace {
         });
         let mine = |this: &Self, item: &Item, cx: &App| match item {
             Item::Graph(view) => view.read(cx).git == git,
+            Item::Pull(view) => view.read(cx).git == git,
             Item::Api(view) => view.read(cx).store == api,
             Item::Diff(view) => this
                 .folder_of(&view.read(cx).path)
                 .is_some_and(|own| &*own == root),
             _ => item.path(cx).is_some_and(|path| paths.contains(&path)),
         };
-        while let Some(ix) = self.items.iter().position(|item| mine(self, item, cx)) {
-            self.remove(ix, window, cx);
+        for _ in 0..=self.panes.others.len() {
+            while let Some(ix) = self.items.iter().position(|item| mine(self, item, cx)) {
+                self.remove(ix, window, cx);
+            }
+            self.step_pane(1, window, cx);
         }
         api.update(cx, |api, cx| api.close(cx));
         self.folders.remove(at);
@@ -576,7 +601,10 @@ impl Workspace {
     }
 
     pub(super) fn render_folder_choice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let own = matches!(self.panel, Panel::Git | Panel::Compare | Panel::Api);
+        let own = matches!(
+            self.panel,
+            Panel::Git | Panel::Compare | Panel::Pulls | Panel::Api
+        );
         (own && self.folders.len() > 1).then(|| {
             let colors = cx.theme().colors;
             let here = self.here();

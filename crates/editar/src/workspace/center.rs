@@ -3,7 +3,7 @@ use super::*;
 impl Workspace {
     pub(super) fn render_middle(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.bottom {
-            return self.render_center(cx);
+            return self.render_panes(cx);
         }
         let beside = settings::text("terminal_side", cx) == "Right";
         let key = if beside {
@@ -12,11 +12,12 @@ impl Workspace {
             "terminal_height"
         };
         let size = px(settings::get(key, cx).as_f64().unwrap_or(300.) as f32);
-        let zoomed = !self.on_problems && self.terminals.read(cx).zoomed;
-        let view = if self.on_problems {
-            gpui::AnyView::from(self.problems.clone())
-        } else {
-            gpui::AnyView::from(self.terminals.clone())
+        let zoomed = self.dock == Dock::Terminal && self.terminals.read(cx).zoomed;
+        let view = match self.dock {
+            Dock::Problems => gpui::AnyView::from(self.problems.clone()),
+            Dock::Debug => self.debugger.clone().into(),
+            Dock::Tests => self.tests.clone().into(),
+            Dock::Terminal => self.terminals.clone().into(),
         };
         let view = view.cached(StyleRefinement::default().size_full());
         let dock = div().overflow_hidden().child(view);
@@ -60,7 +61,7 @@ impl Workspace {
                         .min_w_0()
                         .when(!beside, |this| this.w_full())
                         .when(beside, |this| this.h_full())
-                        .child(self.render_center(cx)),
+                        .child(self.render_panes(cx)),
                 )
                 .child(handle.on_reset(move |_, cx| settings::set(key, settings::default(key), cx)))
             })
@@ -68,14 +69,17 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_center(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.items.get(self.active) else {
+    pub(super) fn render_center(&self, pane: panes::Shown, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = pane.items.get(pane.active) else {
             return self.render_welcome(cx);
         };
         let full = StyleRefinement::default().size_full();
         let body = match item {
             Item::Editor(view) => gpui::AnyView::from(view.clone()).into_any_element(),
             Item::Diff(view) => gpui::AnyView::from(view.clone())
+                .cached(full)
+                .into_any_element(),
+            Item::Pull(view) => gpui::AnyView::from(view.clone())
                 .cached(full)
                 .into_any_element(),
             Item::Graph(view) => gpui::AnyView::from(view.clone())
@@ -108,7 +112,7 @@ impl Workspace {
                 }),
             )
             .when(self.calm.is_none(), |this| {
-                this.child(self.render_tab_bar(cx))
+                this.child(self.render_tab_bar(pane, cx))
                     .children(self.render_breadcrumbs(item, cx))
             })
             .child(match item {
@@ -334,7 +338,7 @@ impl Workspace {
                 v_flex()
                     .items_center()
                     .gap_1()
-                    .child(Label::new("EditAR").size(LabelSize::Title).semibold())
+                    .child(Label::new(ui::NAME).size(LabelSize::Title).semibold())
                     .child(
                         Label::new("Open something to start editing")
                             .size(LabelSize::Small)
