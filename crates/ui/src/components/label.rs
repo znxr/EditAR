@@ -99,8 +99,13 @@ impl RenderOnce for Label {
             .font_weight(self.weight)
             .whitespace_nowrap()
             .when(self.italic, |this| this.italic())
-            .when(self.truncate, |this| this.ellipsis())
-            .child(self.text)
+            .map(|this| {
+                if self.truncate {
+                    this.ellipsis(self.text)
+                } else {
+                    this.child(self.text)
+                }
+            })
     }
 }
 

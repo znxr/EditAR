@@ -9,12 +9,12 @@ use std::{
 };
 
 use gpui::{
-    FocusHandle, Focusable, HighlightStyle, StyledText, Subscription, Task,
-    UniformListScrollHandle, uniform_list,
+    FocusHandle, Focusable, HighlightStyle, Subscription, Task, UniformListScrollHandle,
+    uniform_list,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::Regex;
-use ui::{CountBadge, EmptyState, ListItem, SectionHeader, WithBar, prelude::*};
+use ui::{Clipped, CountBadge, EmptyState, ListItem, SectionHeader, WithBar, prelude::*};
 
 use crate::{
     editor, git,
@@ -290,10 +290,9 @@ impl Search {
                     .font_mono(cx)
                     .text_size(LabelSize::Small.px())
                     .text_color(colors.text_muted)
-                    .ellipsis()
+                    .overflow_hidden()
                     .child(
-                        StyledText::new(hit.text.clone())
-                            .with_highlights([(hit.range.clone(), style)]),
+                        Clipped::new(hit.text.clone()).highlights(vec![(hit.range.clone(), style)]),
                     ),
             )
             .on_click(move |_, window, cx| {

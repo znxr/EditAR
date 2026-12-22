@@ -1,0 +1,65 @@
+name: Features
+
+on:
+  push:
+    branches:
+      - "release/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: features-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: Use the features on ${{ matrix.label }}
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS
+            os: macos-26
+          - label: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: features
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build -p editar --locked
+
+      - name: Find Go
+        if: runner.os == 'macOS'
+        run: ls -d "$RUNNER_TOOL_CACHE"/go/*/arm64/bin | tail -1 >> "$GITHUB_PATH"
+
+      - name: Debug, test, resolve a conflict and read pull requests
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python packaging/try-features.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: features-${{ matrix.label }}
+          path: dist/shots
+          if-no-files-found: error
+          retention-days: 7

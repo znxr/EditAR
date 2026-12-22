@@ -2,6 +2,7 @@ mod avatar;
 mod button;
 mod checkbox;
 mod chip;
+mod clipped;
 mod context_menu;
 mod count_badge;
 mod divider;
@@ -30,6 +31,7 @@ pub use avatar::Avatar;
 pub use button::{Button, ButtonSize, ButtonStyle};
 pub use checkbox::Checkbox;
 pub use chip::Chip;
+pub use clipped::Clipped;
 pub use context_menu::{
     CloseSubmenu, ContextMenu, ContextMenuBuilder, ContextMenuExt, ContextMenuItem, OpenSubmenu,
     deploy_context_menu,

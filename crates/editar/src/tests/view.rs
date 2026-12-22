@@ -655,11 +655,13 @@ impl Render for Tests {
                         h_flex()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .px_2()
                             .gap_2()
                             .when(running, |this| this.child(Spinner::new()))
                             .children(self.took.map(|took| {
                                 Label::new(time(took.as_secs_f64()))
+                                    .truncate()
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted)
                             })),

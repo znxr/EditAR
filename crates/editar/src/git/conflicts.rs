@@ -82,6 +82,7 @@ pub fn find(text: &str) -> Vec<Conflict> {
     if !text.contains("<<<<<<<") {
         return found;
     }
+    let text = text.replace("\r\n", "\n");
     let mut open: Option<(Conflict, u8)> = None;
     for (ix, line) in text.split_inclusive('\n').enumerate() {
         if let Some(name) = mark(line, "<<<<<<<") {
@@ -934,6 +935,7 @@ mod tests {
         assert_eq!(found[0].kept(Keep::Both).unwrap(), "ours\ntheirs\n");
         assert_eq!(found[0].kept(Keep::Original), None);
         assert_eq!(found[1].kept(Keep::Original).unwrap(), "old\n");
+        assert!(find(&TEXT.replace('\n', "\r\n")) == found);
         assert_eq!(found[1].kept(Keep::Incoming).unwrap(), "");
         assert!(find("<<<<<<< HEAD\na\n=======\n").is_empty());
         assert!(find("Title\n=======\n>>>>>>> quote\n").is_empty());

@@ -867,8 +867,7 @@ impl GitGraph {
                                 colors.text
                             })
                             .when(head, |this| this.font_weight(FontWeight::SEMIBOLD))
-                            .ellipsis()
-                            .child(commit.subject.clone()),
+                            .ellipsis(commit.subject.clone()),
                     ),
             )
             .children(picture.map(|picture| {

@@ -1057,6 +1057,7 @@ pub fn fits(unit: &Unit, path: &Path, outcome: &Outcome) -> usize {
                 + 5 * inside.ends_with(source) as usize * (names.len() < 3) as usize
                 + 10 * parts.filter(|part| names.contains(part)).count()
         }
+        Runner::Node => 1 + fault(&outcome.detail, path, &unit.dir).is_some() as usize,
         _ => 0,
     }
 }

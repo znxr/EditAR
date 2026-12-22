@@ -1980,7 +1980,7 @@ impl Editor {
                                 .min_w_0()
                                 .font_mono(cx)
                                 .text_size(LabelSize::Small.px())
-                                .ellipsis()
+                                .overflow_hidden()
                                 .child(crate::palette::hits(&label, hits, colors.text_accent)),
                         )
                         .child(

@@ -1109,8 +1109,7 @@ impl FormView {
                     } else {
                         colors.text_muted
                     })
-                    .ellipsis()
-                    .child(label)
+                    .ellipsis(label)
                     .when(editable, |this| {
                         this.cursor_text()
                             .tooltip(Tooltip::text("Click to rename"))
@@ -1135,7 +1134,7 @@ impl FormView {
                 .font_mono(cx)
                 .text_size(LabelSize::Small.px())
                 .text_color(color)
-                .child(div().w_full().min_w_0().ellipsis().child(text))
+                .child(div().w_full().min_w_0().ellipsis(text))
         };
         let copied = match &field.value {
             Value::Text(text, _) | Value::Number(text) | Value::Fixed(text) => text.clone(),

@@ -652,7 +652,11 @@ fn note(files: &mut [File], unit: &Unit, outcome: Outcome) {
         .filter(|(_, file)| file.unit.dir == unit.dir && holds(file))
         .map(|(ix, file)| (find::fits(unit, &file.path, &outcome), ix))
         .filter(|(fit, _)| *fit > 0)
-        .max_by_key(|(fit, ix)| (*fit, usize::MAX - ix));
+        .max_by_key(|(fit, ix)| {
+            let mut tests = files[*ix].tests.iter();
+            let waits = tests.any(|test| test.state == State::Waiting && same(&test.found.name));
+            (*fit, waits, usize::MAX - ix)
+        });
     let Some((_, ix)) = best else { return };
     let file = &mut files[ix];
     if name.is_empty() {

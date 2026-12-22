@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+ROOT = Path(__file__).resolve().parent.parent
+EDITAR = ROOT / "target/debug" / ("editar.exe" if WINDOWS else "editar")
+SHOTS = ROOT / "dist/shots"
+BASE = Path.home() / "try-editar"
+WORK = BASE / "work"
+OUT = WORK / "out"
+MAC_KEYS = {"F1": 122, "F5": 96, "F9": 101, "F10": 109, "Enter": 36, "Escape": 53, "Down": 125, "Home": 115}
+WINDOWS_KEYS = {"Enter": "{ENTER}", "Escape": "{ESC}", "Down": "{DOWN}", "Home": "{HOME}"}
+failures = []
+app = None
+
+
+def script(text):
+    if MAC:
+        lines = ['tell application "System Events"', *text.split("\n"), "end tell"]
+        subprocess.run(["osascript", *(part for line in lines for part in ("-e", line))], check=True)
+    else:
+        load = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing;"
+        subprocess.run(["powershell", "-NoProfile", "-Command", load + text], check=True)
+
+
+def press(key, control=False, shift=False, wait=0.6):
+    if MAC:
+        held = [name for name, on in (("command down", control), ("shift down", shift)) if on]
+        using = " using {" + ", ".join(held) + "}" if held else ""
+        code = MAC_KEYS.get(key)
+        script((f"key code {code}" if code else f'keystroke "{key}"') + using)
+    else:
+        name = WINDOWS_KEYS.get(key, "{" + key + "}")
+        name = ("^" if control else "") + ("+" if shift else "") + name
+        script(f"[System.Windows.Forms.SendKeys]::SendWait('{name}')")
+    time.sleep(wait)
+
+
+def write(text):
+    if MAC:
+        script(f'keystroke "{text}"')
+    else:
+        script(f"[System.Windows.Forms.SendKeys]::SendWait('{text}')")
+    time.sleep(0.8)
+
+
+def shot(name):
+    path = SHOTS / f"{name}.png"
+    if MAC:
+        subprocess.run(["screencapture", "-x", str(path)], check=True)
+    else:
+        script(
+            "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds;"
+            "$i = New-Object System.Drawing.Bitmap $b.Width, $b.Height;"
+            "[System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size);"
+            f"$i.Save('{path}')"
+        )
+
+
+def chord(key):
+    if MAC:
+        script(f'keystroke ";" using {{command down}}\ndelay 0.2\nkeystroke "{key}"')
+    else:
+        script(f"[System.Windows.Forms.SendKeys]::SendWait('^;{key}')")
+    time.sleep(0.6)
+
+
+def command(name):
+    press("F1")
+    write(name)
+    press("Enter", wait=1.5)
+
+
+def open_file(name, line=1):
+    press("p", control=True)
+    write(name)
+    press("Enter", wait=1.5)
+    press("p", control=True)
+    write(f":{line}")
+    press("Enter", wait=1)
+
+
+def check(what, passed):
+    print(("ok      " if passed else "FAILED  ") + what, flush=True)
+    if not passed:
+        failures.append(what)
+        shot("failed-" + "".join(c if c.isalnum() else "-" for c in what))
+    return passed
+
+
+def made(name, seconds):
+    limit = time.time() + seconds
+    while time.time() < limit:
+        if (OUT / name).exists():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def save(name, text):
+    path = WORK / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def run(*command, cwd=None):
+    program = shutil.which(command[0]) or command[0]
+    return subprocess.run([program, *command[1:]], cwd=cwd or WORK, check=True)
+
+
+def start(folder):
+    global app
+    for name in ("config", "state", "data", "cache"):
+        os.environ[f"XDG_{name.upper()}_HOME"] = str(BASE / name)
+    shutil.rmtree(BASE / "data/editar/unsaved", ignore_errors=True)
+    settings = {
+        "glass": False,
+        "restore_tabs": False,
+        "proactive": "Off",
+        "git_auto_fetch": 0,
+        "agent_open": False,
+        "updates": False,
+    }
+    for name, value in (("config/editar/settings.json", settings), ("state/editar/state.json", {"trusted": [str(folder)]})):
+        path = BASE / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+    app = subprocess.Popen([str(EDITAR), "--foreground", str(folder)], cwd=folder, stderr=open(BASE / "errors.log", "w"))
+    time.sleep(15)
+    is_open("after opening a project")
+    if MAC:
+        script('set frontmost of process "editar" to true')
+        time.sleep(1)
+
+
+def is_open(when):
+    if not check(f"EditAR is still open {when}", app.poll() is None):
+        errors = (BASE / "errors.log").read_text(encoding="utf-8", errors="replace")
+        (SHOTS / "errors.txt").write_text(errors, encoding="utf-8")
+        print(f"it ended with {app.returncode}", errors[:1500], flush=True)
+        sys.exit(1)
+
+
+def stop():
+    app.terminate()
+    app.wait(20)
+
+
+def prepare():
+    shutil.rmtree(BASE, ignore_errors=True)
+    OUT.mkdir(parents=True)
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    mark = lambda name: json.dumps((OUT / name).as_posix())
+    save(
+        "python/step.py",
+        f'open({mark("python-before")}, "w").close()\ntotal = 1 + 2\nopen({mark("python-after")}, "w").close()\nprint(total)\n',
+    )
+    save(
+        "node/step.js",
+        f'require("fs").writeFileSync({mark("node-before")}, "");\nconst total = 1 + 2;\nrequire("fs").writeFileSync({mark("node-after")}, "");\nconsole.log(total);\n',
+    )
+    save("go/go.mod", "module shop\n\ngo 1.21\n")
+    save(
+        "go/main.go",
+        f'package main\n\nimport "os"\n\nfunc main() {{\n\tos.WriteFile({mark("go-before")}, nil, 0o644)\n\ttotal := add(1, 2)\n\tos.WriteFile({mark("go-after")}, nil, 0o644)\n\tprintln(total)\n}}\n\nfunc add(a, b int) int {{\n\treturn a + b\n}}\n',
+    )
+    save(
+        "go/main_test.go",
+        f'package main\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestAdds(t *testing.T) {{\n\tos.WriteFile({mark("test-go")}, nil, 0o644)\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal("wrong")\n\t}}\n}}\n\nfunc TestFails(t *testing.T) {{\n\tif got := add(1, 2); got != 4 {{\n\t\tt.Errorf("got %d, want 4", got)\n\t}}\n}}\n',
+    )
+    save("rust/Cargo.toml", '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
+    save(
+        "rust/src/main.rs",
+        f'fn main() {{\n    std::fs::write({mark("rust-before")}, "").unwrap();\n    let total = add(1, 2);\n    std::fs::write({mark("rust-after")}, "").unwrap();\n    println!("{{total}}");\n}}\n\nfn add(a: i32, b: i32) -> i32 {{\n    a + b\n}}\n\n#[test]\nfn adds() {{\n    std::fs::write({mark("test-cargo")}, "").unwrap();\n    assert_eq!(add(1, 2), 3);\n}}\n\n#[test]\nfn fails() {{\n    assert_eq!(add(1, 2), 4);\n}}\n',
+    )
+    save("descripción-larga-del-camión-del-señor-español.txt", "año\n")
+    save("длинное-описание-проекта-на-русском-языке.txt", "привет\n")
+    save("python/pytest.ini", "[pytest]\n")
+    save("python/shop.py", "def add(a, b):\n    if a < 0:\n        return 0\n    return a + b\n")
+    save(
+        "python/test_shop.py",
+        f'from shop import add\n\n\ndef test_adds():\n    open({mark("test-pytest")}, "w").close()\n    total = add(1, 2)\n    open({mark("test-pytest-after")}, "w").close()\n    assert total == 3\n\n\ndef test_fails():\n    assert add(1, 2) == 4\n',
+    )
+    body = 'fs.writeFileSync(%s, "");\n  expect(1 + 2).toBe(3);\n});\n\ntest("fails", () => {\n  expect(1 + 2).toBe(4);\n});\n'
+    save("vitest/a.test.js", 'import fs from "node:fs";\nimport { expect, test } from "vitest";\n\ntest("adds", () => {\n  ' + body % mark("test-vitest"))
+    save("jest/a.test.js", 'const fs = require("fs");\n\ntest("adds", () => {\n  ' + body % mark("test-jest"))
+    save("playwright/a.spec.js", 'const fs = require("fs");\nconst { expect, test } = require("@playwright/test");\n\ntest("adds", () => {\n  ' + body % mark("test-playwright"))
+    save(
+        "node/a.test.js",
+        f'const fs = require("fs");\nconst test = require("node:test");\nconst assert = require("node:assert");\n\ntest("adds", () => {{\n  fs.writeFileSync({mark("test-node")}, "");\n  assert.equal(1 + 2, 3);\n}});\n\ntest("fails", () => {{\n  assert.equal(1 + 2, 4);\n}});\n',
+    )
+    save("node/package.json", "{}\n")
+    for folder, packages in (("vitest", ["vitest", "@vitest/coverage-v8"]), ("jest", ["jest"]), ("playwright", ["@playwright/test"])):
+        save(f"{folder}/package.json", "{}\n")
+        run("npm", "install", "--save-dev", "--no-audit", "--no-fund", *packages, cwd=WORK / folder)
+    run(sys.executable, "-m", "venv", ".venv", cwd=WORK / "python")
+    python = WORK / "python/.venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
+    run(str(python), "-m", "pip", "install", "-q", "pytest", "pytest-cov")
+    run("cargo", "test", "--no-run", cwd=WORK / "rust")
+    run("go", "vet", "./...", cwd=WORK / "go")
+    save(".gitignore", "node_modules\n.venv\ntarget\nout\n")
+    git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args)
+    git("init", "-qb", "main")
+    for branch, text in ((None, "old"), ("topic", "theirs"), ("main", "ours")):
+        if branch:
+            git("checkout", "-q", *(["-b"] if branch == "topic" else []), branch)
+        save("prices.txt", f"first\n{text}\nlast\n")
+        git("add", "-A")
+        git("commit", "-qm", text)
+    try:
+        git("merge", "topic")
+    except subprocess.CalledProcessError:
+        pass
+
+
+def debug(name, file, line):
+    open_file(file, line)
+    is_open(f"after opening {file}")
+    press("F9")
+    press("F5", wait=4)
+    shot(f"debug-{name}-1-start")
+    if not (OUT / f"{name}-before").exists():
+        press("Enter")
+    is_open(f"after debugging {file}")
+    if check(f"{name}: the program starts under the debugger", made(f"{name}-before", 150)):
+        time.sleep(4)
+        shot(f"debug-{name}-2-paused")
+        if check(f"{name}: it stops at the breakpoint", not (OUT / f"{name}-after").exists()):
+            press("F10", wait=2)
+            shot(f"debug-{name}-3-step")
+            press("F5")
+            check(f"{name}: it continues", made(f"{name}-after", 20))
+    press("F5", shift=True, wait=2)
+
+
+def tests():
+    chord("t")
+    time.sleep(4)
+    shot("tests-1-found")
+    chord("a")
+    for name in ("pytest", "node", "go", "cargo", "vitest", "jest", "playwright"):
+        check(f"{name}: its tests run from the panel", made(f"test-{name}", 90))
+    time.sleep(15)
+    open_file("test_shop.py")
+    shot("tests-2-results")
+    chord("v")
+    time.sleep(60)
+    open_file("python/shop.py")
+    shot("tests-3-coverage")
+    for name in ("test-pytest", "test-pytest-after"):
+        (OUT / name).unlink(missing_ok=True)
+    open_file("test_shop.py", 6)
+    press("F9")
+    chord("d")
+    if not made("test-pytest", 8):
+        press("Enter")
+    if check("a single test starts under the debugger", made("test-pytest", 60)):
+        time.sleep(4)
+        shot("tests-4-debug")
+        check("a single test stops at the breakpoint", not (OUT / "test-pytest-after").exists())
+    press("F5", shift=True, wait=2)
+
+
+def conflicts():
+    open_file("prices.txt", 3)
+    shot("conflict-1-found")
+    command("keep the incoming lines")
+    press("s", control=True, wait=2)
+    shot("conflict-2-kept")
+    text = (WORK / "prices.txt").read_text(encoding="utf-8")
+    check("a conflict keeps the chosen side", text.split() == ["first", "theirs", "last"])
+    command("split editor right")
+    shot("split")
+
+
+def pulls():
+    folder = BASE / "pulls"
+    run("git", "clone", "-q", "https://github.com/octocat/Hello-World.git", str(folder), cwd=BASE)
+    start(folder)
+    command("git: pull requests")
+    time.sleep(12)
+    shot("pulls-1-list")
+    press("Down")
+    press("Enter", wait=10)
+    shot("pulls-2-one")
+    is_open("after the pull requests")
+    stop()
+
+
+def main():
+    prepare()
+    start(WORK)
+    shot("open")
+    for name, file, line in (("python", "python/step.py", 2), ("node", "node/step.js", 2), ("go", "go/main.go", 7), ("rust", "rust/src/main.rs", 3)):
+        debug(name, file, line)
+    tests()
+    conflicts()
+    is_open("after everything else")
+    stop()
+    pulls()
+    print(f"{len(failures)} failed")
+    sys.exit(bool(failures))
+
+
+if __name__ == "__main__":
+    main()

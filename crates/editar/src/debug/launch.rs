@@ -133,7 +133,11 @@ impl Adapter {
                 .or(on_path("codelldb").map(|_| words(&["codelldb"])))
                 .map(|command| Start::Port(with(command, &["--port", "{port}"])))
                 .or_else(|| gdb(rust).map(Start::Pipe))
-                .or_else(|| on_path("lldb-dap").map(|_| Start::Pipe(words(&["lldb-dap"])))),
+                .or_else(|| {
+                    on_path("lldb-dap")
+                        .filter(|_| !cfg!(windows))
+                        .map(|_| Start::Pipe(words(&["lldb-dap"])))
+                }),
             Self::Python => {
                 let python = Path::new(own?.first()?).with_file_name(if cfg!(windows) {
                     "python.exe"

@@ -123,7 +123,7 @@ impl RenderOnce for SegmentedControl {
                         )
                     })
                     .when(!label.is_empty(), |this| {
-                        this.child(div().min_w_0().ellipsis().child(label))
+                        this.child(div().min_w_0().ellipsis(label))
                     })
                     .when_some(handler, |this, handler| {
                         this.on_click(move |_, window, cx| handler(ix, window, cx))

@@ -203,8 +203,7 @@ impl RenderOnce for Tab {
                 div()
                     .min_w_0()
                     .max_w(TAB_LABEL_MAX_WIDTH)
-                    .ellipsis()
-                    .child(self.label),
+                    .ellipsis(self.label),
             )
             .child(close)
             .when_some(self.on_click, |this, handler| {

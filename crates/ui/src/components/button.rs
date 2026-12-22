@@ -261,12 +261,13 @@ impl RenderOnce for Button {
             .when_some(self.icon, |this, icon| {
                 this.child(Icon::new(icon).size(IconSize::Small).color(icon_color))
             })
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .when(self.spread, |this| this.flex_1().min_w_0().ellipsis())
-                    .child(self.label),
-            )
+            .child(div().whitespace_nowrap().map(|this| {
+                if self.spread {
+                    this.flex_1().min_w_0().ellipsis(self.label)
+                } else {
+                    this.child(self.label)
+                }
+            }))
             .when_some(self.end_icon, |this, icon| {
                 this.child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
             })

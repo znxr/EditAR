@@ -2,9 +2,10 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     DismissEvent, EventEmitter, FocusHandle, Focusable, HighlightStyle, MouseMoveEvent,
-    ScrollStrategy, StyledText, Subscription, Task, UniformListScrollHandle, uniform_list,
+    ScrollStrategy, Subscription, Task, UniformListScrollHandle, uniform_list,
 };
 use ui::{
+    Clipped,
     menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious},
     prelude::*,
 };
@@ -354,7 +355,7 @@ impl Palette {
                                     div()
                                         .flex_shrink_0()
                                         .max_w(relative(0.7))
-                                        .ellipsis()
+                                        .overflow_hidden()
                                         .text_size(LabelSize::Default.px())
                                         .child(hits(&title, &hits_shown, colors.text_accent)),
                                 )
@@ -362,10 +363,9 @@ impl Palette {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .ellipsis()
                                         .text_size(LabelSize::XSmall.px())
                                         .text_color(colors.text_placeholder)
-                                        .child(detail),
+                                        .ellipsis(detail),
                                 ),
                         )
                         .children(key.map(Kbd::new))
@@ -376,7 +376,7 @@ impl Palette {
     }
 }
 
-pub fn hits(text: &str, found: &[usize], accent: Hsla) -> StyledText {
+pub fn hits(text: &str, found: &[usize], accent: Hsla) -> Clipped {
     let style = HighlightStyle {
         color: Some(accent),
         font_weight: Some(FontWeight::SEMIBOLD),
@@ -386,7 +386,7 @@ pub fn hits(text: &str, found: &[usize], accent: Hsla) -> StyledText {
         .iter()
         .filter_map(|at| Some((*at..at + text.get(*at..)?.chars().next()?.len_utf8(), style)))
         .collect::<Vec<_>>();
-    StyledText::new(text.to_string()).with_highlights(ranges)
+    Clipped::new(text.to_string()).highlights(ranges)
 }
 
 pub fn split_target(query: &str) -> (&str, Option<Target>) {

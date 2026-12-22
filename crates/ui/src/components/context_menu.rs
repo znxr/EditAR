@@ -602,18 +602,16 @@ impl ContextMenu {
                         div()
                             .when(item.detail.is_some(), |this| this.flex_none())
                             .min_w_0()
-                            .ellipsis()
-                            .child(item.label.clone()),
+                            .ellipsis(item.label.clone()),
                     )
                     .when_some(item.detail.clone(), |this, detail| {
                         this.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .ellipsis()
                                 .text_size(rems_from_px(12.))
                                 .text_color(colors.text_placeholder)
-                                .child(detail),
+                                .ellipsis(detail),
                         )
                     }),
             )

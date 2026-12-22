@@ -791,9 +791,8 @@ impl Render for TextInput {
                 .child(
                     div()
                         .min_w_0()
-                        .ellipsis()
                         .text_color(colors.text_placeholder)
-                        .child(self.placeholder.clone()),
+                        .ellipsis(self.placeholder.clone()),
                 )
         });
 

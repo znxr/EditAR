@@ -23,6 +23,7 @@ release that the update window links to.
 
 ### Fixed
 
+- EditAR could close by itself on Windows and macOS when a long name did not fit, for example a file or a commit with accents.
 - Agents and language tools could fail to install on Windows.
 - Some programs started by EditAR kept running after being stopped on Linux and macOS.
 - Lists with long items looked broken in the chat and in previews.

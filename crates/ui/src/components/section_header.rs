@@ -42,11 +42,10 @@ impl RenderOnce for SectionHeader {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .ellipsis()
                     .text_size(rems_from_px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.text_muted)
-                    .child(self.title),
+                    .ellipsis(self.title),
             )
             .child(h_flex().flex_none().gap_0p5().children(self.actions))
     }

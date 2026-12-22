@@ -27,7 +27,7 @@ if [ "$GITHUB_REF_TYPE" = tag ]; then
     fail "tag $GITHUB_REF_NAME does not match $VERSION"
   fi
   git merge-base --is-ancestor HEAD "origin/$BRANCH" || fail "this commit is not in $BRANCH"
-  for workflow in ci.yml package.yml; do
+  for workflow in ci.yml package.yml features.yml; do
     passed=$(gh run list --workflow "$workflow" --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
     [ "$passed" -gt 0 ] || fail "$workflow has not passed on this commit"
   done

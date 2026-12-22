@@ -1,5 +1,7 @@
-use gpui::{App, BoxShadow, Styled, point, px};
+use gpui::{App, BoxShadow, ParentElement, SharedString, Styled, point, px};
 use theme::ActiveTheme;
+
+use crate::Clipped;
 
 pub trait StyledExt: Styled + Sized {
     fn font_ui(self, cx: &App) -> Self {
@@ -11,11 +13,11 @@ pub trait StyledExt: Styled + Sized {
         self.font_family(cx.theme().fonts.mono.clone())
     }
 
-    fn ellipsis(self) -> Self {
-        self.overflow_hidden()
-            .whitespace_normal()
-            .line_clamp(1)
-            .text_ellipsis()
+    fn ellipsis(self, text: impl Into<SharedString>) -> Self
+    where
+        Self: ParentElement,
+    {
+        self.overflow_hidden().child(Clipped::new(text))
     }
 
     fn elevation_1(self, cx: &App) -> Self {
