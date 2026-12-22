@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v[1-9]*"
+      - "v[0-9]*"
     branches:
       - "release-rehearsal/**"
   workflow_dispatch:
