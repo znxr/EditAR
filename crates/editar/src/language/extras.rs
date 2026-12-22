@@ -240,8 +240,17 @@ impl Editor {
                 cx.emit(match (found.is_empty(), incoming) {
                     (true, true) => EditorEvent::Message(format!("Nothing calls “{word}”")),
                     (true, false) => EditorEvent::Message(format!("“{word}” calls nothing here")),
-                    (_, true) => EditorEvent::Locations(format!("Calls to “{word}”"), found),
-                    _ => EditorEvent::Locations(format!("What “{word}” calls"), found),
+                    _ => EditorEvent::Locations {
+                        title: if incoming {
+                            "Calls to"
+                        } else {
+                            "Calls made by"
+                        }
+                        .into(),
+                        word,
+                        found,
+                        defined: Vec::new(),
+                    },
                 })
             })
             .ok();

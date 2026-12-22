@@ -41,7 +41,21 @@ const WEB: [&str; 8] = [
 const QUIET: &str = "It closed by itself. It may have nothing to do in this project.";
 const EXTRACTED: [&str; 1] = ["vscode-langservers-extracted"];
 
-pub const SERVERS: [ServerDef; 14] = [
+const fn native(
+    name: &'static str,
+    command: &'static [&'static str],
+    languages: &'static [&'static str],
+) -> ServerDef {
+    ServerDef {
+        name,
+        registry: name,
+        packages: &[],
+        command,
+        languages,
+    }
+}
+
+pub const SERVERS: [ServerDef; 28] = [
     ServerDef {
         name: "TypeScript",
         registry: "typescript-language-server",
@@ -145,6 +159,28 @@ pub const SERVERS: [ServerDef; 14] = [
         command: &["clangd"],
         languages: &["c", "cpp"],
     },
+    native("ols", &["ols"], &["odin"]),
+    native("zls", &["zls"], &["zig"]),
+    native("lua-language-server", &["lua-language-server"], &["lua"]),
+    native("clojure-lsp", &["clojure-lsp"], &["clojure"]),
+    native("elixir-ls", &["elixir-ls"], &["elixir"]),
+    native(
+        "haskell-language-server",
+        &["haskell-language-server-wrapper", "--lsp"],
+        &["haskell"],
+    ),
+    native("nil", &["nil"], &["nix"]),
+    native("texlab", &["texlab"], &["latex"]),
+    native("terraform-ls", &["terraform-ls", "serve"], &["terraform"]),
+    native("nimlangserver", &["nimlangserver"], &["nim"]),
+    native("crystalline", &["crystalline"], &["crystal"]),
+    native("serve-d", &["serve-d"], &["d"]),
+    native("v-analyzer", &["v-analyzer"], &["v"]),
+    native(
+        "kotlin-language-server",
+        &["kotlin-language-server"],
+        &["kotlin"],
+    ),
 ];
 
 fn servers_dir() -> PathBuf {
@@ -717,9 +753,20 @@ impl Lsp {
     }
 
     pub fn missing(&self, lang: &Lang) -> Option<&'static ServerDef> {
-        SERVERS
-            .iter()
-            .find(|def| def.languages.contains(&lang.id) && self.wants(def) && !def.is_installed())
+        let covered = || {
+            self.ready(lang.id).any(|(_, server)| {
+                server
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|all| !all["definitionProvider"].is_null())
+            })
+        };
+        SERVERS.iter().find(|def| {
+            def.languages.contains(&lang.id)
+                && self.wants(def)
+                && !def.is_installed()
+                && !(def.packages.is_empty() && covered())
+        })
     }
 
     pub fn install(&mut self, def: &'static ServerDef, cx: &mut Context<Self>) {
@@ -1012,7 +1059,19 @@ impl Lsp {
             .iter()
             .filter(|def| def.languages.contains(&lang.id))
         {
-            if overrides[def.name] == json!(false) || !self.wants(def) {
+            let own = overrides
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(name, entry)| {
+                    name != def.name
+                        && strings(&entry["languages"])
+                            .is_some_and(|all| all.iter().any(|id| id == lang.id))
+                        && strings(&entry["command"]).is_some_and(|all| {
+                            Path::new(&all[0]).file_stem() == Some(def.command[0].as_ref())
+                        })
+                });
+            if own || overrides[def.name] == json!(false) || !self.wants(def) {
                 continue;
             }
             let custom = strings(&overrides[def.name]["command"]);
@@ -1481,6 +1540,15 @@ pub fn snippet(source: &str) -> (String, Option<std::ops::Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_speak_known_languages() {
+        for def in &SERVERS {
+            for id in def.languages {
+                assert!(Lang::all().any(|lang| lang.id == *id), "{} {id}", def.name);
+            }
+        }
+    }
 
     #[test]
     fn uris_round_trip() {

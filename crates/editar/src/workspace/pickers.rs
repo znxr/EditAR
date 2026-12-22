@@ -84,6 +84,78 @@ impl Workspace {
         );
     }
 
+    pub(super) fn show_places(
+        &mut self,
+        title: (String, String),
+        found: Vec<Value>,
+        defined: Vec<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let places = found.iter().filter_map(editor::location);
+        let paths: HashSet<_> = places.map(|(path, _)| path).collect();
+        let origins = paths.into_iter().map(|path| Origin {
+            shown: self.shown(&path),
+            open: self.editor_for(&path, cx).map(|editor| {
+                let source = &editor.read(cx).buffer;
+                let mut buffer = editor::buffer::Buffer::new("", source.lang);
+                buffer.rope = source.rope.clone();
+                buffer.syntax = source.syntax.clone();
+                buffer
+            }),
+            path,
+        });
+        let origins: Vec<_> = origins.collect();
+        let here = self.active_editor().and_then(|editor| {
+            let editor = editor.read(cx);
+            Some((editor.path.clone()?, editor.head()))
+        });
+        let work = git::query(cx, move || {
+            Places::new(title, &found, &defined, here, origins)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let places = work.await;
+            this.update_in(cx, |this, window, cx| {
+                let label = "Filter by file, function or code".into();
+                let source = Source::Places(Rc::new(places));
+                this.show(source, label, String::new(), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn visit(
+        &mut self,
+        spots: Vec<(PathBuf, Target)>,
+        at: usize,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (path, target) = spots[at].clone();
+        self.visited = (spots, at);
+        if beside {
+            self.go_beside(&path, window, cx);
+        }
+        self.open(path, Some(target), window, cx);
+    }
+
+    pub(super) fn step_result(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (spots, at) = std::mem::take(&mut self.visited);
+        if spots.is_empty() {
+            return self.toast("Find references first", false, cx);
+        }
+        let step = if forward { 1 } else { spots.len() - 1 };
+        let at = (at + step) % spots.len();
+        self.visit(spots, at, false, window, cx);
+    }
+
     pub(super) fn open_files(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(
             Source::Files(self.file_list()),

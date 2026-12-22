@@ -1339,7 +1339,17 @@ fn symbol(rope: &Rope, node: Node, markup: bool) -> Option<Symbol> {
         "pair" | "block_mapping_pair" if markup => named("key")?,
         "method" | "singleton_method" | "class" => named("name")?,
         _ if declares => {
-            let mut inner = named("name").or(named("declarator"))?;
+            let odin = ["procedure", "struct", "enum", "union"]
+                .iter()
+                .any(|start| kind.strip_suffix("_declaration") == Some(start));
+            let first = || {
+                let mut cursor = node.walk();
+                let mut children = node.named_children(&mut cursor);
+                children.find(|child| child.kind() == "expression" || child.kind() == "identifier")
+            };
+            let mut inner = named("name")
+                .or(named("declarator"))
+                .or_else(|| first().filter(|_| odin))?;
             while let Some(next) = inner.child_by_field_name("declarator") {
                 inner = next;
             }
@@ -1358,8 +1368,10 @@ fn symbol(rope: &Rope, node: Node, markup: bool) -> Option<Symbol> {
         .chars()
         .take(60)
         .collect();
-    let function =
-        kind == "variable_declarator" || kind.contains("function") || kind.contains("method");
+    let function = kind == "variable_declarator"
+        || ["function", "method", "procedure"]
+            .iter()
+            .any(|word| kind.contains(word));
     (!name_text.is_empty()).then(|| Symbol {
         name: name_text,
         function,

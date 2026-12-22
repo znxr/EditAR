@@ -50,7 +50,7 @@ use crate::{
     language::problems::{Dock, ProblemsPanel},
     language::store::StoreView,
     onboarding::{Onboarding, TourEvent},
-    palette::{Item as Entry, Palette, Source},
+    palette::{Item as Entry, Origin, Palette, Places, Source},
     search::{self, Search},
     settings,
     settings::schema,
@@ -91,6 +91,8 @@ gpui::actions!(
         OpenFiles,
         GoToLine,
         GoToSymbol,
+        NextResult,
+        PreviousResult,
         GoToProjectSymbol,
         ToggleInlayHints,
         OpenFolder,
@@ -414,6 +416,7 @@ pub struct Workspace {
     left_width: Pixels,
     right_width: Pixels,
     modal: Option<Modal>,
+    visited: (Vec<(PathBuf, Target)>, usize),
     runs: (Option<PathBuf>, Rc<Vec<actions::FileAction>>),
     project_runs: Rc<Vec<(PathBuf, Vec<actions::FileAction>)>>,
     scattered: bool,
@@ -624,6 +627,7 @@ impl Workspace {
             left_width: width("sidebar_width", cx),
             right_width: width("agent_width", cx),
             modal: None,
+            visited: Default::default(),
             toasts: Vec::new(),
             next_toast: 0,
             moving: false,
@@ -1387,40 +1391,14 @@ impl Workspace {
                     .update(cx, |agent, cx| agent.ask(text.clone(), cx));
             }
             EditorEvent::Formatters => self.pick_formatter(editor.clone(), window, cx),
-            EditorEvent::Locations(title, found) => {
-                let entries = found
-                    .iter()
-                    .filter_map(editor::location)
-                    .map(|(path, range)| {
-                        let line = range["start"]["line"].as_u64().unwrap_or(0) as usize;
-                        let text = match self.editor_for(&path, cx) {
-                            Some(editor) => Some(editor.read(cx).buffer.line(line)),
-                            None => std::fs::read_to_string(&path)
-                                .ok()
-                                .and_then(|text| text.lines().nth(line).map(str::to_string)),
-                        };
-                        let detail = format!("{}:{}", self.shown(&path), line + 1);
-                        let (icon, color) = file_icon(&detail[..detail.rfind(':').unwrap_or(0)]);
-                        let mut entry = Entry::new(
-                            icon,
-                            text.unwrap_or_default().trim().to_string(),
-                            detail,
-                            {
-                                move |workspace, window, cx| {
-                                    workspace.open(
-                                        path.clone(),
-                                        Some(Target::Range(range.clone())),
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            },
-                        );
-                        entry.color = color;
-                        entry
-                    });
-                let entries = entries.collect();
-                self.pick(title.clone(), entries, window, cx);
+            EditorEvent::Locations {
+                title,
+                word,
+                found,
+                defined,
+            } => {
+                let title = (title.clone(), word.clone());
+                self.show_places(title, found.clone(), defined.clone(), window, cx)
             }
             EditorEvent::Actions(found) => {
                 let position = caret_point(editor, cx);
@@ -2027,6 +2005,8 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Toggle inlay hints", Type, ToggleInlayHints;
         "Go to definition", ArrowUpRight, editor::GoToDefinition;
         "Find references", ListTree, editor::FindReferences;
+        "Next result", ArrowDown, NextResult;
+        "Previous result", ArrowUp, PreviousResult;
         "Go to matching bracket", Braces, editor::GoToBracket;
         "Search in files", Search, ShowSearch;
         "Find in file", Search, editor::Find;
@@ -2345,6 +2325,8 @@ impl Render for Workspace {
             OpenPalette => |this, window, cx| this.open_files(">", window, cx),
             GoToLine => |this, window, cx| this.open_files(":", window, cx),
             GoToSymbol => |this, window, cx| this.pick_symbol(window, cx),
+            NextResult => |this, window, cx| this.step_result(true, window, cx),
+            PreviousResult => |this, window, cx| this.step_result(false, window, cx),
             GoToProjectSymbol => |this, window, cx| this.pick_project_symbol(window, cx),
             OpenFolder => |this, window, cx| this.pick_paths(true, Self::enter, window, cx),
             AddFolder => |this, window, cx| this.pick_paths(true, Self::add_folder, window, cx),

@@ -98,6 +98,8 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-shift-y" => ShowDocker,
         "secondary-k secondary-u" => OpenToolbox,
         "secondary-shift-m" => ShowProblems,
+        "f4" => NextResult,
+        "shift-f4" => PreviousResult,
         "secondary-," => OpenSettings,
         "secondary-k secondary-t" => SelectTheme,
         "secondary-k m" => SelectLanguage,
@@ -384,6 +386,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "escape" => menu::Cancel,
     );
     bind!(all, Some("Palette > TextInput"),
+        "secondary-enter" => crate::palette::OpenBeside,
         "up" => menu::SelectPrevious,
         "down" => menu::SelectNext,
         "enter" => menu::Confirm,

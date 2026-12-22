@@ -1,3 +1,5 @@
+mod places;
+
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
@@ -5,7 +7,7 @@ use gpui::{
     ScrollStrategy, Subscription, Task, UniformListScrollHandle, uniform_list,
 };
 use ui::{
-    Clipped,
+    Clipped, FocusNext, FocusPrevious,
     menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious},
     prelude::*,
 };
@@ -14,6 +16,10 @@ use crate::{
     fuzzy,
     workspace::{Target, Workspace, act},
 };
+
+pub use places::{Origin, Places};
+
+gpui::actions!(palette, [OpenBeside]);
 
 const MAX_VISIBLE: usize = 12;
 const MAX_RESULTS: usize = 400;
@@ -56,6 +62,7 @@ pub enum Source {
     Items(Rc<Vec<Item>>),
     Input(Submit),
     Search(Search),
+    Places(Rc<Places>),
 }
 
 pub struct Palette {
@@ -67,6 +74,7 @@ pub struct Palette {
     query: String,
     shown: Vec<(usize, Vec<usize>)>,
     selected: usize,
+    filter: usize,
     scroll: UniformListScrollHandle,
     matching: Option<Task<()>>,
     _subscription: Subscription,
@@ -113,6 +121,7 @@ impl Palette {
             query: String::new(),
             shown: Vec::new(),
             selected: 0,
+            filter: 0,
             scroll: UniformListScrollHandle::new(),
             matching: None,
             _subscription: subscription,
@@ -219,6 +228,15 @@ impl Palette {
                     this.update(cx, |this, cx| this.show(shown, cx)).ok();
                 }));
             }
+            Source::Places(places) => {
+                let shown = places.matching(&query, self.filter);
+                let start = places.start(&shown);
+                self.show(shown, cx);
+                if query.is_empty() {
+                    self.selected = start;
+                    self.reveal(&places, ScrollStrategy::Center);
+                }
+            }
             _ => cx.notify(),
         }
     }
@@ -233,8 +251,12 @@ impl Palette {
     fn select(&mut self, at: usize, cx: &mut Context<Self>) {
         if !self.shown.is_empty() {
             self.selected = at % self.shown.len();
-            self.scroll
-                .scroll_to_item(self.selected, ScrollStrategy::Center);
+            match &self.source {
+                Source::Places(places) => self.reveal(places, ScrollStrategy::Center),
+                _ => self
+                    .scroll
+                    .scroll_to_item(self.selected, ScrollStrategy::Center),
+            }
             cx.notify();
         }
     }
@@ -243,6 +265,7 @@ impl Palette {
         let picked = self.shown.get(self.selected).map(|(ix, _)| *ix);
         match self.active() {
             Source::Search(_) => {}
+            Source::Places(_) => self.open_place(false, window, cx),
             Source::Input(submit) => {
                 let text = self.query.trim().to_string();
                 if text.is_empty() {
@@ -438,11 +461,19 @@ pub fn rank(query: &str, files: &[String]) -> Vec<(usize, Vec<usize>)> {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let height = ui::density_rems(32., 25., cx);
         let count = self.shown.len();
         let input = matches!(self.source, Source::Input(_));
+        let places = match &self.source {
+            Source::Places(places) => Some(places.clone()),
+            _ => None,
+        };
+        let width = match places {
+            Some(_) => (window.viewport_size().width * 0.92).min(px(1180.)),
+            None => rems_from_px(640.).to_pixels(window.rem_size()),
+        };
         let hint = |keys: &'static str, label: &'static str| {
             h_flex().gap_1().child(Kbd::new(keys)).child(
                 Label::new(label)
@@ -452,7 +483,7 @@ impl Render for Palette {
         };
         v_flex()
             .key_context("Palette")
-            .w(rems_from_px(640.))
+            .w(width)
             .font_ui(cx)
             .elevation_3(cx)
             .overflow_hidden()
@@ -467,7 +498,17 @@ impl Render for Palette {
                 this.select(this.shown.len().max(1) - 1, cx)
             }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenBeside, window, cx| this.open_place(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.turn_filter(true, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, _, cx| this.turn_filter(false, cx)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .children(
+                places
+                    .as_ref()
+                    .map(|places| self.render_places_head(places, cx)),
+            )
             .child(
                 h_flex()
                     .flex_none()
@@ -477,7 +518,10 @@ impl Render for Palette {
                     .border_color(colors.border_variant)
                     .child(div().flex_1().min_w_0().child(self.input.clone())),
             )
-            .when(!input && count > 0, |this| {
+            .when_some(places.as_ref(), |this, places| {
+                this.child(self.render_places(places, window, cx))
+            })
+            .when(!input && places.is_none() && count > 0, |this| {
                 this.child(
                     div()
                         .relative()
@@ -499,7 +543,7 @@ impl Render for Palette {
                         .child(ui::EdgeFade::new(&self.scroll.0.borrow().base_handle)),
                 )
             })
-            .when(!input && count == 0, |this| {
+            .when(!input && places.is_none() && count == 0, |this| {
                 this.child(
                     h_flex().h(rems_from_px(88.)).justify_center().child(
                         Label::new("No results")
@@ -522,6 +566,16 @@ impl Render for Palette {
                         this.child(hint("\u{2191}\u{2193}", "navigate"))
                     })
                     .child(hint("Enter", if input { "confirm" } else { "open" }))
+                    .when(places.is_some(), |this| {
+                        let beside = if cfg!(target_os = "macos") {
+                            "\u{2318}Enter"
+                        } else {
+                            "Ctrl Enter"
+                        };
+                        this.child(hint(beside, "open beside"))
+                            .child(hint("Tab", "filter"))
+                            .child(hint("F4", "next after closing"))
+                    })
                     .child(hint("Esc", "close"))
                     .child(div().flex_1())
                     .when(matches!(self.source, Source::Files(_)), |this| {

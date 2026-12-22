@@ -123,7 +123,11 @@ impl RenderOnce for SegmentedControl {
                         )
                     })
                     .when(!label.is_empty(), |this| {
-                        this.child(div().min_w_0().ellipsis(label))
+                        this.child(if full_width {
+                            div().min_w_0().ellipsis(label)
+                        } else {
+                            div().flex_none().whitespace_nowrap().child(label)
+                        })
                     })
                     .when_some(handler, |this, handler| {
                         this.on_click(move |_, window, cx| handler(ix, window, cx))

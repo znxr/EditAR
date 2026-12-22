@@ -137,6 +137,17 @@ impl Workspace {
         self.send_to_pane(true, window, cx);
     }
 
+    pub(super) fn go_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_split() {
+            self.turn_to_pane((self.panes.at + 1) % self.pane_count(), window, cx);
+        } else if self.active_path(cx).as_deref() == Some(path) {
+            self.split(false, window, cx);
+        } else {
+            self.panes.stacked = false;
+            self.add_pane();
+        }
+    }
+
     pub(super) fn send_to_pane(
         &mut self,
         fresh: bool,

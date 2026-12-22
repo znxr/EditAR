@@ -4,6 +4,17 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.2] - 2026-12-22
+
+### Changed
+
+- **Find references** now shows where each use is: grouped by file, with the function around it and the code at the side as you move. Filter by calls, writes, imports or tests with Tab, or type to narrow it down. Ctrl+Enter opens beside, and F4 goes to the next result after closing. Callers and multiple definitions use the same view.
+
+### Fixed
+
+- Odin files now show the current function above the code.
+- EditAR now finds the language servers you already have on your computer for Odin, Zig, Lua, Clojure, Elixir, Haskell, Nix, LaTeX, Terraform, Nim, Crystal, D, V and Kotlin, so going to a definition, finding references, renaming and errors work. If you do not have one, it offers to install it.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added

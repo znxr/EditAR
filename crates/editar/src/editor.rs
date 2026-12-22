@@ -169,7 +169,12 @@ pub enum EditorEvent {
     Changed,
     Saved,
     Open(PathBuf, Option<Value>),
-    Locations(String, Vec<Value>),
+    Locations {
+        title: String,
+        word: String,
+        found: Vec<Value>,
+        defined: Vec<Value>,
+    },
     Actions(Vec<(String, Value, lsp::Provider)>),
     Rename(String),
     Edit(Value),
@@ -2939,16 +2944,25 @@ impl Editor {
             }
         };
         let requests = self.ask(capability, method, params, cx);
+        let origins = if references {
+            let (capability, method) = ("definitionProvider", "textDocument/definition");
+            self.ask(capability, method, self.position_params(at), cx)
+        } else {
+            Vec::new()
+        };
         let word = self.buffer.slice(self.buffer.word_at(at)).to_string();
         cx.spawn(async move |this, cx| {
-            let mut found = Vec::new();
-            for (_, reply) in requests {
-                match reply.await {
-                    Ok(Value::Array(items)) => found.extend(items),
-                    Ok(item @ Value::Object(_)) => found.push(item),
-                    _ => {}
+            let mut answers = [Vec::new(), Vec::new()];
+            for (all, requests) in answers.iter_mut().zip([requests, origins]) {
+                for (_, reply) in requests {
+                    match reply.await {
+                        Ok(Value::Array(items)) => all.extend(items),
+                        Ok(item @ Value::Object(_)) => all.push(item),
+                        _ => {}
+                    }
                 }
             }
+            let [found, defined] = answers;
             this.update(cx, |_, cx| {
                 if found.is_empty() {
                     cx.emit(EditorEvent::Message(format!(
@@ -2959,10 +2973,18 @@ impl Editor {
                         cx.emit(EditorEvent::Open(path, Some(range)));
                     }
                 } else {
-                    cx.emit(EditorEvent::Locations(
-                        format!("{} results for “{word}”", found.len()),
+                    let title = match kind {
+                        "references" => "References to",
+                        "implementation" => "Implementations of",
+                        "type definition" => "Types of",
+                        _ => "Definitions of",
+                    };
+                    cx.emit(EditorEvent::Locations {
+                        title: title.into(),
+                        word,
                         found,
-                    ));
+                        defined,
+                    });
                 }
             })
             .ok();

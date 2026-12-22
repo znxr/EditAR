@@ -15,7 +15,7 @@ SHOTS = ROOT / "dist/shots"
 BASE = Path.home() / "try-editar"
 WORK = BASE / "work"
 OUT = WORK / "out"
-MAC_KEYS = {"F1": 122, "F5": 96, "F9": 101, "F10": 109, "Enter": 36, "Escape": 53, "Down": 125, "Home": 115}
+MAC_KEYS = {"F1": 122, "F4": 118, "F5": 96, "F9": 101, "F10": 109, "F12": 111, "Enter": 36, "Escape": 53, "Down": 125, "Home": 115}
 WINDOWS_KEYS = {"Enter": "{ENTER}", "Escape": "{ESC}", "Down": "{DOWN}", "Home": "{HOME}"}
 failures = []
 app = None
@@ -203,6 +203,7 @@ def prepare():
     run(sys.executable, "-m", "venv", ".venv", cwd=WORK / "python")
     python = WORK / "python/.venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
     run(str(python), "-m", "pip", "install", "-q", "pytest", "pytest-cov")
+    run("rustup", "component", "add", "rust-analyzer")
     run("cargo", "test", "--no-run", cwd=WORK / "rust")
     run("go", "vet", "./...", cwd=WORK / "go")
     save(".gitignore", "node_modules\n.venv\ntarget\nout\n")
@@ -280,6 +281,27 @@ def conflicts():
     shot("split")
 
 
+def references():
+    folder = WORK / "rust"
+    start(folder)
+    open_file("main.rs", "3:18")
+    time.sleep(60)
+    press("F12", shift=True, wait=5)
+    shot("references-1-list")
+    press("Enter", wait=2)
+    for step, line, text, key in (("next", 8, "pub", "F4"), ("after", 15, "return;", None)):
+        press("Home")
+        write(f"{text} ")
+        press("s", control=True, wait=2)
+        shot(f"references-2-{step}")
+        lines = (folder / "src/main.rs").read_text(encoding="utf-8").split("\n")
+        check(f"references: it goes to the {step} use", text in lines[line - 1])
+        if key:
+            press(key, wait=2)
+    is_open("after the references")
+    stop()
+
+
 def pulls():
     folder = BASE / "pulls"
     run("git", "clone", "-q", "https://github.com/octocat/Hello-World.git", str(folder), cwd=BASE)
@@ -304,6 +326,7 @@ def main():
     conflicts()
     is_open("after everything else")
     stop()
+    references()
     pulls()
     print(f"{len(failures)} failed")
     sys.exit(bool(failures))

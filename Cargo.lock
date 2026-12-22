@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "assets"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gpui",
  "rust-embed",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "editar"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "assets",
@@ -6611,7 +6611,7 @@ dependencies = [
 
 [[package]]
 name = "theme"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gpui",
 ]
@@ -7467,7 +7467,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gpui",
  "smallvec",
@@ -7569,7 +7569,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
