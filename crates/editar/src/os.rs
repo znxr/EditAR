@@ -213,6 +213,35 @@ pub fn folder_of(_: u32) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+pub fn leave_setup() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy,
+    };
+    let mut flags = 0u32;
+    let read = unsafe {
+        let policy = (&raw mut flags).cast();
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessRedirectionTrustPolicy,
+            policy,
+            4,
+        )
+    };
+    if read == 0 || flags & 1 == 0 {
+        return false;
+    }
+    let mark = crate::settings::cache_dir().join("left-setup");
+    let recent = std::fs::metadata(&mark)
+        .and_then(|data| data.modified())
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    let _ = std::fs::create_dir_all(crate::settings::cache_dir());
+    !recent
+        && std::fs::write(&mark, "").is_ok()
+        && std::env::current_exe()
+            .is_ok_and(|own| Command::new("explorer").arg(own).spawn().is_ok())
+}
+
+#[cfg(windows)]
 pub fn join_console() {
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };

@@ -24,6 +24,9 @@ SetupIconFile=..\..\assets\windows\editar.ico
 UninstallDisplayIcon={app}\editar.exe
 UninstallDisplayName=EditAR
 WizardStyle=modern
+#if VER >= EncodeVer(6,7,0)
+RedirectionGuard=no
+#endif
 CloseApplications=yes
 RestartApplications=no
 WizardImageFile=wizard.bmp,wizard@2x.bmp

@@ -29,6 +29,15 @@ function Start-App {
   Start-Sleep 14
   if (-not (Running)) { throw "EditAR is not running" }
 }
+Add-Type -Namespace Win -Name Policy -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GetProcessMitigationPolicy(IntPtr process, int policy, out uint flags, IntPtr size);'
+function Check-Free {
+  if (-not (Running)) { throw "EditAR is not running" }
+  foreach ($process in Get-Process editar) {
+    $flags = [uint32]0
+    if (-not [Win.Policy]::GetProcessMitigationPolicy($process.Handle, 16, [ref]$flags, [IntPtr]4)) { throw "the policy could not be read" }
+    if ($flags -band 1) { throw "EditAR inherited the restriction of the installer" }
+  }
+}
 function Press($keys, $wait) {
   [System.Windows.Forms.SendKeys]::SendWait($keys)
   Start-Sleep $wait
@@ -68,6 +77,13 @@ try {
   if ((Installed) -ne "9.9.9") { throw "the update left version '$(Installed)'" }
   if (-not (Running)) { throw "the new version is not running" }
   if (-not (Select-String -Quiet '"version": "9.9.9"' $state)) { throw "the new version did not start" }
+  Check-Free
+  Stop-App
+
+  Start-Process "$served\setup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/REDIRECTIONGUARD", "/RELAUNCH=1" -Wait
+  Start-Sleep 20
+  Shot "6-restricted-setup"
+  Check-Free
   Stop-App
 } finally {
   Stop-Process $server

@@ -196,6 +196,10 @@ pub fn start() -> Option<Start> {
             std::process::exit(text.starts_with("editar:") as i32);
         }
     };
+    #[cfg(windows)]
+    if args == Args::default() && os::leave_setup() {
+        return None;
+    }
     let socket = socket_path();
     if args.ready.is_none() && hand_over(&args, &socket) {
         return None;

@@ -4,6 +4,12 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.1] - 2026-12-22
+
+### Fixed
+
+- On Windows, agents and language servers failed to install with "The path cannot be traversed because it contains an untrusted mount point" when EditAR had been opened by its installer.
+
 ## [0.1.0] - 2026-12-21
 
 First public version.
