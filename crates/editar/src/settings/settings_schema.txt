@@ -1,0 +1,118 @@
+theme||Color theme for every project, unless a project has its own.
+accent|@accents|Color of selections, buttons and the cursor.
+density|Comfortable;Compact|Size of rows, buttons, fields and margins.
+glass||Let the blurred desktop show through the window.
+glass_opacity||From 0 to 1. How solid the window is when glass is on.
+ui_font_size||Text size of panels, menus and tabs. null uses the density.
+font_size||Text size of the code. null uses the density.
+zoom||Steps of zoom over the font sizes.
+form_view||Open .env, JSON, YAML and TOML files as forms.
+log_view||Open logs as a list that groups each error.
+api_client||Show the API client in the side bar.
+api_insecure||Accept invalid certificates in the API client.
+api_sort|Name;Method;URL;Created|Order of the saved requests.
+font_family||Any installed monospace family.
+package_manager|Automatic;pnpm;bun;yarn;deno;npm|For JavaScript projects without a lock file or with the one of npm. The others keep their own.
+image_background|Squares;Dark;Light|What is behind images with transparency.
+api_hide_secrets||Cover passwords, keys and tokens in the API client.
+vim||Vim mode: normal, insert and visual modes in every editor, and hjkl in the panels.
+vim_ctrl_keys||Ctrl+D, Ctrl+V, Ctrl+W and the rest work as in Vim while you are not typing.
+vim_clipboard|Yank;Always;Never|When Vim uses the system clipboard: what you copy, everything you copy or delete, or nothing.
+vim_smartcase||Searches ignore upper case until you type one.
+vim_hints||Show what you can press next after a short wait.
+vim_leader||The leader key, for example space or a comma.
+vim_menu||The menu of EditAR commands behind the leader key.
+vim_keys||Your own Vim keys: a list of { "mode": "n", "keys": "<leader>w", "to": ":w<CR>" }.
+line_height|Compact;Comfortable;Relaxed|Height of each line of code.
+sidebar_side|Left;Right|Side of the explorer, search and source control.
+sidebar_open||Whether the side bar is open.
+sidebar_panel|Explorer;Search;Git;Compare;Api;Docker|Panel shown in the side bar.
+sidebar_width||Width of the side bar in pixels.
+agent_side|Left;Right|Side of the agent.
+agent_open||Whether the agent panel is open.
+agent_width||Width of the agent panel in pixels.
+activity_bar||Show the column of icons.
+terminal_side|Bottom;Right|Place of the terminal.
+terminal_open||Whether the terminal is open.
+terminal_height||Height of the terminal at the bottom, in pixels.
+terminal_width||Width of the terminal at the side, in pixels.
+git_details|Below;Right|Where a commit opens in the Git graph.
+graph_widths||Sizes you dragged in the Git graph.
+sticky_scroll||Keep the class or method you are in at the top.
+sticky_lines||The most lines that sticky scroll can pin.
+breadcrumbs||Show folder, file, class and method above the code.
+line_numbers|On;Relative;Off|Line numbers next to the code.
+cursor_style|Bar;Block;Underline|Shape of the cursor.
+cursor_blink||Make the cursor blink.
+active_line||Highlight the current line.
+match_brackets||Highlight the matching bracket.
+smooth_scroll||Glide when you use a mouse wheel.
+autocomplete||Suggest while you type.
+hover_info||Show types and documentation under the pointer.
+indent|2 spaces;4 spaces;Tabs|Indentation of new files.
+auto_save|Off;After a delay;On focus change|When files are saved on their own.
+trim_on_save||Remove spaces at the end of each line when saving.
+final_newline||End files with a new line when saving.
+editorconfig||Follow the .editorconfig of the project.
+proactive|On;Ask first;Off|What the agent does when a change of yours breaks other files: fix them on its own, ask first or nothing.
+proactive_ideas||Let the agent warn you about a real bug in what you just saved.
+proactive_limit||The most times per hour that the agent acts on its own.
+agent_tools||Let the agent see and control EditAR.
+custom_commands||Your own commands for the palette.
+restore_tabs||Open the files you had when you come back to a project.
+updates||Look for new versions of EditAR when it starts and every few hours.
+open_project|This window;New window|Where projects open.
+explorer_reveal||Select the open file in the explorer.
+status_bar||Show the bar at the bottom.
+minimap||Show a small view of the whole file.
+rainbow_brackets||A color for each level of brackets.
+smart_comments||Color TODO, FIXME and similar comments.
+markdown_preview||Open Markdown as a preview.
+hide_secrets||Cover passwords and keys in .env files.
+terminal_shell||Program of new terminals. Empty uses the one of the system.
+terminal_font||Font of the terminal. Empty uses the one of the editor.
+terminal_scrollback||Lines that a terminal remembers.
+terminal_copy_on_select||Copy what you select in the terminal.
+docker|Auto;On;Off|Show the Docker panel.
+ai||Turn off to hide everything related to AI.
+frame_meter||Show frames per second in the status bar.
+inline_blame||Show who changed the current line.
+format_on_save||Format files when saving.
+auto_close||Close brackets, quotes and tags while you type.
+indent_guides||Vertical lines for each level of indentation.
+git_avatars||Look up author pictures on GitHub.
+git_dates|Relative;Absolute|Dates in the Git graph.
+git_auto_fetch||Minutes between automatic fetches. 0 turns it off.
+git_fetch_all||Fetch from every remote, not only origin.
+git_fetch_prune||Forget remote branches that no longer exist.
+git_tree||Group changed files by folder.
+commit_style|Like this repository;Conventional;Plain|Style of the commit messages the agent writes.
+commit_details||Add details below the title of those messages.
+commit_language|Automatic;English;Spanish;Portuguese;French;German;Italian|Language of those messages.
+commit_notes||Extra instructions for those messages.
+commit_model||Model for those messages. Empty uses the default one.
+git_graph_limit||Commits that the graph loads.
+git_graph_branches|All;Current|Branches a new graph starts with.
+git_graph_remotes||Include remote branches in the graph.
+git_graph_tags||Include tags in the graph.
+git_graph_author||Show the author column in the graph.
+git_graph_date||Show the date column in the graph.
+git_graph_hash||Show the hash column in the graph.
+agent|@agents|Agent of the side panel.
+agent_connect||Connect to the agent when its panel opens.
+agent_share_file||Attach the open file to your messages.
+agent_thoughts||Keep the reasoning of the agent unfolded.
+agent_notify||Tell you when the agent finishes or needs approval.
+agent_defaults||Model, mode and other choices for each agent.
+agents||Your own agents: a name and its command as a list.
+servers||Language servers that are off.
+keymap||Shortcuts you changed.
+keymap_base|EditAR;VS Code;JetBrains;Zed|Shortcuts to start from.
+idle_servers||Minutes before stopping a server without open files. 0 keeps them.
+idle_background||Also stop servers when EditAR is in the background.
+projects||Settings for one project only: its folder and any setting.
+languages||Settings for one language only.
+associations||Language for a file name or ending, like ".inc": "php".
+exclude||Paths to hide, with the syntax of .gitignore.
+tools||Formatters and linters, with the languages each one is on for.
+server_settings||Options of each language server, formatter and linter.

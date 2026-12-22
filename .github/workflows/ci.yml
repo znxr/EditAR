@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-tree:
+    name: Public tree
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject private, hidden or generated paths
+        run: |
+          set -euo pipefail
+          hidden=$(git ls-files | grep -E '(^|/)\.' | grep -vE '^\.git(ignore|attributes)$|^\.github/workflows/[^/]+\.yml$|^\.github/CODEOWNERS$' || true)
+          private=$(git ls-files | grep -iE '(^|/)(agents|claude|gemini)\.md$|(^|/)opencode\.jsonc?$|(^|/)(target|dist)/|\.(key|pem|log)$' || true)
+          [ -z "$hidden$private" ] || { printf '::error::not allowed in the public tree:\n%s\n%s\n' "$hidden" "$private"; exit 1; }
+
+      - name: Reject comments in project code
+        run: |
+          set -euo pipefail
+          found=$(git grep -nE '^\s*(//|/\*)' -- '*.rs' || true)
+          found+=$(git grep -nE '^\s*#([^!]|$)' -- '*.sh' 'Cargo.toml' 'crates/*/Cargo.toml' || true)
+          [ -z "$found" ] || { printf '::error::comments found:\n%s\n' "$found"; exit 1; }
+
+  linux:
+    name: Linux (fmt, clippy, tests)
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev pkg-config libdbus-1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev \
+            libzstd-dev libbrotli-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci
+          cache-on-failure: true
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  build:
+    name: Build ${{ matrix.label }}
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-arm64
+            os: macos-26
+          - label: windows-x64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build -p editar --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Only macOS libraries
+        if: ${{ runner.os == 'macOS' }}
+        run: packaging/macos/check-libraries.sh target/debug/editar

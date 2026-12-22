@@ -1,0 +1,787 @@
+vscode linux editor::MoveFinish ctrl-end
+vscode linux editor::SelectFinish ctrl-shift-end
+vscode linux editor::MoveStart ctrl-home
+vscode linux editor::SelectStart ctrl-shift-home
+vscode linux editor::SelectAll ctrl-a
+vscode linux editor::SelectLine ctrl-l
+vscode linux editor::Redo ctrl-shift-z
+vscode linux editor::Redo ctrl-y
+vscode linux editor::ScrollLineDown ctrl-down
+vscode linux editor::ScrollLineUp ctrl-up
+vscode linux editor::Undo ctrl-z
+vscode linux editor::Find ctrl-f
+vscode linux editor::MoveWordRight ctrl-right
+vscode linux editor::SelectWordRight ctrl-shift-right
+vscode linux editor::MoveWordLeft ctrl-left
+vscode linux editor::SelectWordLeft ctrl-shift-left
+vscode linux editor::DeleteWordLeft ctrl-backspace
+vscode linux editor::DeleteWordRight ctrl-delete
+vscode linux editor::SelectNext ctrl-d
+vscode linux editor::SelectAllMatches ctrl-f2
+vscode linux editor::Copy ctrl-c
+vscode linux editor::Cut ctrl-x
+vscode linux editor::Paste shift-insert
+vscode linux editor::Paste ctrl-v
+vscode linux editor::ToggleComment ctrl-/
+vscode linux editor::DuplicateDown ctrl-alt-shift-down
+vscode linux editor::DuplicateUp ctrl-alt-shift-up
+vscode linux editor::DeleteLine ctrl-shift-k
+vscode linux editor::NextChange alt-f3
+vscode linux editor::PreviousChange alt-shift-f3
+vscode linux editor::Format ctrl-shift-i
+vscode linux editor::GoToImplementation ctrl-f12
+vscode linux editor::FindReferences shift-f12
+vscode linux editor::Indent ctrl-]
+vscode linux editor::CursorAbove ctrl-shift-up
+vscode linux editor::CursorAbove alt-shift-up
+vscode linux editor::CursorsAtLineEnds alt-shift-i
+vscode linux editor::CursorBelow ctrl-shift-down
+vscode linux editor::CursorBelow alt-shift-down
+vscode linux editor::NewlineBelow ctrl-enter
+vscode linux editor::NewlineAbove ctrl-shift-enter
+vscode linux editor::GoToBracket ctrl-|
+vscode linux editor::NextProblem alt-f8
+vscode linux editor::NextProblem f8
+vscode linux editor::PreviousProblem alt-shift-f8
+vscode linux editor::PreviousProblem shift-f8
+vscode linux editor::MoveLineDown alt-down
+vscode linux editor::MoveLineUp alt-up
+vscode linux editor::FindNext f3
+vscode linux editor::Outdent ctrl-[
+vscode linux editor::FindPrevious shift-f3
+vscode linux editor::CodeActions ctrl-.
+vscode linux editor::Rename f2
+vscode linux editor::GoToDefinition f12
+vscode linux editor::SelectAllMatches ctrl-shift-l
+vscode linux editor::Hover ctrl-k ctrl-i
+vscode linux editor::ExpandSelection alt-shift-right
+vscode linux editor::ShrinkSelection alt-shift-left
+vscode linux editor::Replace ctrl-h
+vscode linux editor::SignatureHelp ctrl-shift-space
+vscode linux editor::Complete ctrl-i
+vscode linux editor::Complete ctrl-space
+vscode linux editor::Fold ctrl-{
+vscode linux editor::FoldAll ctrl-k ctrl-0
+vscode linux editor::FoldLevel1 ctrl-k ctrl-1
+vscode linux editor::FoldLevel2 ctrl-k ctrl-2
+vscode linux editor::FoldLevel3 ctrl-k ctrl-3
+vscode linux editor::FoldLevel4 ctrl-k ctrl-4
+vscode linux editor::FoldLevel5 ctrl-k ctrl-5
+vscode linux editor::FoldLevel6 ctrl-k ctrl-6
+vscode linux editor::FoldLevel7 ctrl-k ctrl-7
+vscode linux editor::FoldRecursively ctrl-k ctrl-[
+vscode linux editor::ToggleFold ctrl-k ctrl-l
+vscode linux editor::Unfold ctrl-}
+vscode linux editor::UnfoldAll ctrl-k ctrl-j
+vscode linux editor::UnfoldRecursively ctrl-k ctrl-]
+vscode linux editor::NextChange alt-f5
+vscode linux editor::PreviousChange alt-shift-f5
+vscode linux workspace::CopyPath ctrl-alt-c
+vscode linux workspace::CopyPath ctrl-k ctrl-alt-c
+vscode linux workspace::CloseTab ctrl-w
+vscode linux workspace::CloseAll ctrl-k ctrl-w
+vscode linux workspace::CloseAll ctrl-k w
+vscode linux workspace::SelectLanguage ctrl-k m
+vscode linux workspace::CopyPath ctrl-k p
+vscode linux workspace::NewFile ctrl-n
+vscode linux workspace::OpenFile ctrl-o
+vscode linux workspace::OpenFolder ctrl-k ctrl-o
+vscode linux workspace::Save ctrl-s
+vscode linux workspace::SaveAs ctrl-shift-s
+vscode linux workspace::SaveWithoutFormatting ctrl-k s
+vscode linux workspace::GoToLine ctrl-g
+vscode linux workspace::GoToSymbol ctrl-shift-o
+vscode linux workspace::GoBack ctrl-alt--
+vscode linux workspace::GoForward ctrl-_
+vscode linux workspace::NewWindow ctrl-shift-n
+vscode linux workspace::NextTab ctrl-pagedown
+vscode linux workspace::OpenKeymap ctrl-k ctrl-s
+vscode linux workspace::OpenRecent ctrl-r
+vscode linux workspace::OpenSettings ctrl-,
+vscode linux workspace::PreviousTab ctrl-pageup
+vscode linux workspace::OpenFiles ctrl-e
+vscode linux workspace::PreviousTab ctrl-shift-tab
+vscode linux workspace::NextTab ctrl-tab
+vscode linux workspace::Quit ctrl-q
+vscode linux workspace::ReopenTab ctrl-shift-t
+vscode linux workspace::ShowSearch ctrl-shift-h
+vscode linux workspace::SelectTheme ctrl-k ctrl-t
+vscode linux workspace::OpenPalette f1
+vscode linux workspace::OpenPalette ctrl-shift-p
+vscode linux terminal::CopyText ctrl-shift-c
+vscode linux terminal::NewTerminal ctrl-~
+vscode linux terminal::PasteText ctrl-shift-v
+vscode linux terminal::SplitRight ctrl-%
+vscode linux workspace::ToggleTerminal ctrl-`
+vscode linux workspace::ToggleAgent ctrl-alt-b
+vscode linux workspace::ToggleFullScreen f11
+vscode linux workspace::ToggleFocusMode ctrl-k z
+vscode linux workspace::CloseProject ctrl-k f
+vscode linux workspace::ToggleTerminal ctrl-j
+vscode linux workspace::ToggleSidebar ctrl-b
+vscode linux workspace::ZoomIn ctrl-+
+vscode linux workspace::ZoomIn ctrl-=
+vscode linux workspace::ZoomOut ctrl--
+vscode linux workspace::ShowProblems ctrl-shift-m
+vscode linux workspace::AskAgent ctrl-alt-i
+vscode linux workspace::ShowExplorer ctrl-shift-e
+vscode linux workspace::ShowGit ctrl-shift-g
+vscode linux workspace::ShowSearch ctrl-shift-f
+vscode linux explorer::DeleteForever shift-delete
+vscode linux explorer::RenamePath f2
+vscode linux editor::RevertChange ctrl-k ctrl-r
+vscode linux workspace::ToggleView ctrl-shift-v
+vscode linux editor::FindReferences alt-shift-f12
+vscode linux workspace::OpenFiles ctrl-p
+vscode mac editor::MoveFinish cmd-down
+vscode mac editor::SelectFinish cmd-shift-down
+vscode mac editor::MoveStart cmd-up
+vscode mac editor::SelectStart cmd-shift-up
+vscode mac editor::SelectAll cmd-a
+vscode mac editor::SelectLine cmd-l
+vscode mac editor::Redo cmd-shift-z
+vscode mac editor::ScrollLineDown ctrl-pagedown
+vscode mac editor::ScrollLineUp ctrl-pageup
+vscode mac editor::Undo cmd-z
+vscode mac editor::Find cmd-f
+vscode mac editor::MoveWordRight alt-right
+vscode mac editor::SelectWordRight alt-shift-right
+vscode mac editor::MoveWordLeft alt-left
+vscode mac editor::SelectWordLeft alt-shift-left
+vscode mac editor::DeleteToLineEnd cmd-delete
+vscode mac editor::DeleteToLineEnd ctrl-k
+vscode mac editor::DeleteWordLeft alt-backspace
+vscode mac editor::DeleteWordRight alt-delete
+vscode mac editor::SelectNext cmd-d
+vscode mac editor::SelectAllMatches cmd-f2
+vscode mac editor::Copy cmd-c
+vscode mac editor::Cut cmd-x
+vscode mac editor::Paste cmd-v
+vscode mac editor::ToggleComment cmd-/
+vscode mac editor::DuplicateDown alt-shift-down
+vscode mac editor::DuplicateUp alt-shift-up
+vscode mac editor::DeleteLine cmd-shift-k
+vscode mac editor::NextChange alt-f3
+vscode mac editor::PreviousChange alt-shift-f3
+vscode mac editor::Format alt-shift-f
+vscode mac editor::GoToImplementation cmd-f12
+vscode mac editor::FindReferences shift-f12
+vscode mac editor::Indent cmd-]
+vscode mac editor::CursorAbove alt-cmd-up
+vscode mac editor::CursorsAtLineEnds alt-shift-i
+vscode mac editor::CursorBelow alt-cmd-down
+vscode mac editor::NewlineBelow cmd-enter
+vscode mac editor::NewlineAbove cmd-shift-enter
+vscode mac editor::JoinLines ctrl-j
+vscode mac editor::GoToBracket cmd-|
+vscode mac editor::NextProblem alt-f8
+vscode mac editor::NextProblem f8
+vscode mac editor::PreviousProblem alt-shift-f8
+vscode mac editor::PreviousProblem shift-f8
+vscode mac editor::MoveLineDown alt-down
+vscode mac editor::MoveLineUp alt-up
+vscode mac editor::FindNext f3
+vscode mac editor::FindNext cmd-g
+vscode mac editor::Outdent cmd-[
+vscode mac editor::FindPrevious shift-f3
+vscode mac editor::FindPrevious cmd-shift-g
+vscode mac editor::CodeActions cmd-.
+vscode mac editor::Rename f2
+vscode mac editor::GoToDefinition f12
+vscode mac editor::SelectAllMatches cmd-shift-l
+vscode mac editor::Hover cmd-k cmd-i
+vscode mac editor::ExpandSelection ctrl-shift-right
+vscode mac editor::ExpandSelection ctrl-cmd-shift-right
+vscode mac editor::ShrinkSelection ctrl-shift-left
+vscode mac editor::ShrinkSelection ctrl-cmd-shift-left
+vscode mac editor::Replace alt-cmd-f
+vscode mac editor::SignatureHelp cmd-shift-space
+vscode mac editor::Complete cmd-i
+vscode mac editor::Complete alt-escape
+vscode mac editor::Complete ctrl-space
+vscode mac editor::Fold alt-cmd-[
+vscode mac editor::FoldAll cmd-k cmd-0
+vscode mac editor::FoldLevel1 cmd-k cmd-1
+vscode mac editor::FoldLevel2 cmd-k cmd-2
+vscode mac editor::FoldLevel3 cmd-k cmd-3
+vscode mac editor::FoldLevel4 cmd-k cmd-4
+vscode mac editor::FoldLevel5 cmd-k cmd-5
+vscode mac editor::FoldLevel6 cmd-k cmd-6
+vscode mac editor::FoldLevel7 cmd-k cmd-7
+vscode mac editor::FoldRecursively cmd-k cmd-[
+vscode mac editor::ToggleFold cmd-k cmd-l
+vscode mac editor::Unfold alt-cmd-]
+vscode mac editor::UnfoldAll cmd-k cmd-j
+vscode mac editor::UnfoldRecursively cmd-k cmd-]
+vscode mac editor::NextChange alt-f5
+vscode mac editor::PreviousChange alt-shift-f5
+vscode mac workspace::CopyPath alt-cmd-c
+vscode mac workspace::CopyPath cmd-k alt-cmd-c
+vscode mac workspace::SaveAll alt-cmd-s
+vscode mac workspace::CloseTab cmd-w
+vscode mac workspace::CloseAll cmd-k cmd-w
+vscode mac workspace::CloseAll cmd-k w
+vscode mac workspace::CloseOthers alt-cmd-t
+vscode mac workspace::SelectLanguage cmd-k m
+vscode mac workspace::CopyPath cmd-k p
+vscode mac workspace::NewFile cmd-n
+vscode mac workspace::OpenFile cmd-o
+vscode mac workspace::Save cmd-s
+vscode mac workspace::SaveAs cmd-shift-s
+vscode mac workspace::SaveWithoutFormatting cmd-k s
+vscode mac workspace::GoToLine ctrl-g
+vscode mac workspace::GoToSymbol cmd-shift-o
+vscode mac workspace::GoBack ctrl--
+vscode mac workspace::GoForward ctrl-_
+vscode mac workspace::NewWindow cmd-shift-n
+vscode mac workspace::NextTab cmd-}
+vscode mac workspace::NextTab alt-cmd-right
+vscode mac workspace::OpenKeymap cmd-k cmd-s
+vscode mac workspace::OpenRecent ctrl-r
+vscode mac workspace::OpenSettings cmd-,
+vscode mac workspace::PreviousTab cmd-{
+vscode mac workspace::PreviousTab alt-cmd-left
+vscode mac workspace::PreviousTab ctrl-shift-tab
+vscode mac workspace::NextTab ctrl-tab
+vscode mac workspace::Quit cmd-q
+vscode mac workspace::ReopenTab cmd-shift-t
+vscode mac workspace::ShowSearch cmd-shift-h
+vscode mac workspace::SelectTheme cmd-k cmd-t
+vscode mac workspace::OpenPalette f1
+vscode mac workspace::OpenPalette cmd-shift-p
+vscode mac terminal::CopyText cmd-c
+vscode mac terminal::NewTerminal ctrl-~
+vscode mac terminal::PasteText cmd-v
+vscode mac terminal::SplitRight ctrl-%
+vscode mac terminal::SplitRight cmd-\
+vscode mac workspace::ToggleTerminal ctrl-`
+vscode mac workspace::ToggleAgent alt-cmd-b
+vscode mac workspace::ToggleFullScreen ctrl-cmd-f
+vscode mac workspace::ToggleFocusMode cmd-k z
+vscode mac workspace::CloseProject cmd-k f
+vscode mac workspace::ToggleTerminal cmd-j
+vscode mac workspace::ToggleSidebar cmd-b
+vscode mac workspace::ZoomIn cmd-+
+vscode mac workspace::ZoomIn cmd-=
+vscode mac workspace::ZoomOut cmd-_
+vscode mac workspace::ZoomOut cmd--
+vscode mac workspace::ShowProblems cmd-shift-m
+vscode mac workspace::AskAgent ctrl-cmd-i
+vscode mac workspace::ShowExplorer cmd-shift-e
+vscode mac workspace::ShowGit ctrl-shift-g
+vscode mac workspace::ShowSearch cmd-shift-f
+vscode mac terminal::ClearTerminal cmd-k
+vscode mac explorer::DeleteForever alt-cmd-backspace
+vscode mac explorer::DeletePath cmd-backspace
+vscode mac editor::RevertChange cmd-k cmd-r
+vscode mac workspace::ToggleView cmd-shift-v
+vscode mac editor::FindReferences alt-shift-f12
+vscode mac workspace::OpenFiles cmd-p
+zed linux workspace::OpenFile ctrl-o
+zed linux workspace::OpenFolder ctrl-k ctrl-o
+zed linux workspace::ZoomIn ctrl-=
+zed linux workspace::ZoomIn ctrl-+
+zed linux workspace::ZoomOut ctrl--
+zed linux workspace::ZoomReset ctrl-0
+zed linux workspace::OpenSettingsFile ctrl-alt-,
+zed linux workspace::Quit ctrl-q
+zed linux editor::DeleteWordLeft ctrl-backspace
+zed linux editor::DeleteWordRight ctrl-delete
+zed linux editor::Cut shift-delete
+zed linux editor::Cut ctrl-x
+zed linux editor::Copy ctrl-insert
+zed linux editor::Copy ctrl-c
+zed linux editor::Paste shift-insert
+zed linux editor::Paste ctrl-v
+zed linux editor::Undo ctrl-z
+zed linux editor::Redo ctrl-y
+zed linux editor::Redo ctrl-shift-z
+zed linux editor::ScrollLineUp ctrl-up
+zed linux editor::ScrollLineDown ctrl-down
+zed linux editor::MoveWordLeft ctrl-left
+zed linux editor::MoveWordRight ctrl-right
+zed linux editor::MoveStart ctrl-home
+zed linux editor::MoveFinish ctrl-end
+zed linux editor::SelectWordLeft ctrl-shift-left
+zed linux editor::SelectWordRight ctrl-shift-right
+zed linux editor::SelectStart ctrl-shift-home
+zed linux editor::SelectFinish ctrl-shift-end
+zed linux editor::SelectAll ctrl-a
+zed linux editor::SelectLine ctrl-l
+zed linux editor::Format ctrl-shift-i
+zed linux editor::SignatureHelp ctrl-i
+zed linux editor::NewlineBelow ctrl-enter
+zed linux editor::NewlineAbove ctrl-shift-enter
+zed linux editor::Find ctrl-f
+zed linux editor::Replace ctrl-h
+zed linux workspace::PreviousTab ctrl-pageup
+zed linux workspace::NextTab ctrl-pagedown
+zed linux workspace::CloseOthers ctrl-alt-t
+zed linux workspace::CloseAll ctrl-k w
+zed linux workspace::CloseAll ctrl-k ctrl-w
+zed linux workspace::GoBack ctrl-alt--
+zed linux workspace::GoForward ctrl-alt-_
+zed linux editor::FindNext ctrl-alt-g
+zed linux editor::FindNext f3
+zed linux editor::FindPrevious ctrl-alt-shift-g
+zed linux editor::FindPrevious shift-f3
+zed linux editor::Outdent ctrl-[
+zed linux editor::Indent ctrl-]
+zed linux editor::CursorAbove alt-shift-up
+zed linux editor::CursorBelow alt-shift-down
+zed linux editor::DeleteLine ctrl-shift-k
+zed linux editor::MoveLineUp alt-up
+zed linux editor::MoveLineDown alt-down
+zed linux editor::DuplicateUp ctrl-alt-shift-up
+zed linux editor::DuplicateDown ctrl-alt-shift-down
+zed linux editor::ExpandSelection alt-shift-right
+zed linux editor::ShrinkSelection alt-shift-left
+zed linux editor::SelectAllMatches ctrl-shift-l
+zed linux editor::SelectAllMatches ctrl-f2
+zed linux editor::SelectNext ctrl-d
+zed linux editor::SelectNext ctrl-shift-down
+zed linux editor::Hover ctrl-k ctrl-i
+zed linux editor::ToggleComment ctrl-/
+zed linux editor::ToggleComment ctrl-k ctrl-c
+zed linux editor::NextProblem f8
+zed linux editor::PreviousProblem shift-f8
+zed linux editor::Rename f2
+zed linux editor::GoToDefinition f12
+zed linux editor::GoToTypeDefinition ctrl-f12
+zed linux editor::GoToImplementation shift-f12
+zed linux editor::FindReferences alt-shift-f12
+zed linux editor::GoToBracket ctrl-m
+zed linux editor::GoToBracket ctrl-|
+zed linux editor::Fold ctrl-{
+zed linux editor::Unfold ctrl-}
+zed linux editor::ToggleFold ctrl-k ctrl-l
+zed linux editor::FoldRecursively ctrl-k ctrl-[
+zed linux editor::UnfoldRecursively ctrl-k ctrl-]
+zed linux editor::FoldLevel1 ctrl-k ctrl-1
+zed linux editor::FoldLevel2 ctrl-k ctrl-2
+zed linux editor::FoldLevel3 ctrl-k ctrl-3
+zed linux editor::FoldLevel4 ctrl-k ctrl-4
+zed linux editor::FoldLevel5 ctrl-k ctrl-5
+zed linux editor::FoldLevel6 ctrl-k ctrl-6
+zed linux editor::FoldLevel7 ctrl-k ctrl-7
+zed linux editor::FoldAll ctrl-k ctrl-0
+zed linux editor::UnfoldAll ctrl-k ctrl-j
+zed linux editor::Complete ctrl-space
+zed linux editor::CodeActions ctrl-.
+zed linux workspace::CopyPath ctrl-k p
+zed linux editor::NextChange alt-.
+zed linux editor::PreviousChange alt-,
+zed linux workspace::GoToSymbol ctrl-shift-o
+zed linux workspace::GoToLine ctrl-g
+zed linux workspace::OpenRecent alt-open
+zed linux workspace::ToggleFullScreen f11
+zed linux workspace::OpenRecent ctrl-alt-o
+zed linux workspace::OpenRecent ctrl-r
+zed linux workspace::SwitchBranch ctrl-alt-shift-b
+zed linux terminal::NewTerminal ctrl-~
+zed linux workspace::Save ctrl-s
+zed linux workspace::SaveWithoutFormatting ctrl-k s
+zed linux workspace::SaveAs shift-save
+zed linux workspace::SaveAs ctrl-shift-s
+zed linux workspace::NewFile ctrl-n
+zed linux workspace::NewWindow shift-new
+zed linux workspace::NewWindow ctrl-shift-n
+zed linux workspace::ToggleTerminal ctrl-`
+zed linux workspace::ToggleAgent ctrl-alt-b
+zed linux workspace::ToggleSidebar ctrl-b
+zed linux workspace::ToggleTerminal ctrl-j
+zed linux workspace::ShowSearch shift-find
+zed linux workspace::ShowSearch ctrl-shift-f
+zed linux workspace::ShowSearch ctrl-shift-h
+zed linux workspace::ReopenTab ctrl-shift-t
+zed linux workspace::OpenKeymap ctrl-k ctrl-s
+zed linux workspace::SelectTheme ctrl-k ctrl-t
+zed linux workspace::PreviousTab ctrl-shift-tab
+zed linux workspace::NextTab ctrl-tab
+zed linux workspace::OpenFiles ctrl-e
+zed linux workspace::OpenPalette f1
+zed linux workspace::OpenPalette ctrl-shift-p
+zed linux workspace::ShowProblems ctrl-shift-m
+zed linux workspace::ShowExplorer ctrl-shift-e
+zed linux workspace::ShowGit ctrl-shift-g
+zed linux workspace::AskAgent ctrl-?
+zed linux workspace::SaveAll alt-save
+zed linux workspace::SaveAll ctrl-alt-s
+zed linux workspace::SelectLanguage ctrl-k m
+zed linux workspace::CloseTab ctrl-f4
+zed linux workspace::CloseTab ctrl-w
+zed linux editor::JoinLines ctrl-shift-j
+zed linux explorer::RenamePath f2
+zed linux explorer::DeleteForever shift-delete
+zed linux explorer::DeleteForever ctrl-backspace
+zed linux explorer::DeleteForever ctrl-delete
+zed linux terminal::CopyText ctrl-insert
+zed linux terminal::CopyText ctrl-shift-c
+zed linux terminal::PasteText shift-insert
+zed linux terminal::PasteText ctrl-shift-v
+zed linux terminal::ClearTerminal ctrl-shift-l
+zed linux workspace::CloseTab ctrl-shift-w
+zed linux workspace::OpenFiles ctrl-p
+zed mac workspace::ZoomIn cmd-=
+zed mac workspace::ZoomIn cmd-+
+zed mac workspace::ZoomOut cmd--
+zed mac workspace::ZoomReset cmd-0
+zed mac workspace::OpenSettingsFile alt-cmd-,
+zed mac workspace::Quit cmd-q
+zed mac editor::DeleteToLineEnd cmd-delete
+zed mac editor::DeleteWordLeft alt-backspace
+zed mac editor::DeleteWordLeft ctrl-w
+zed mac editor::DeleteWordRight alt-delete
+zed mac editor::Cut cmd-x
+zed mac editor::Copy cmd-c
+zed mac editor::Paste cmd-v
+zed mac editor::Undo cmd-z
+zed mac editor::Redo cmd-shift-z
+zed mac editor::ScrollLineUp ctrl-pageup
+zed mac editor::ScrollLineDown ctrl-pagedown
+zed mac editor::MoveWordLeft alt-left
+zed mac editor::MoveWordRight alt-right
+zed mac editor::MoveStart cmd-up
+zed mac editor::MoveFinish cmd-down
+zed mac editor::MoveStart cmd-home
+zed mac editor::MoveFinish cmd-end
+zed mac editor::SelectWordLeft alt-shift-left
+zed mac editor::SelectWordRight alt-shift-right
+zed mac editor::SelectStart cmd-shift-up
+zed mac editor::SelectFinish cmd-shift-down
+zed mac editor::SelectAll cmd-a
+zed mac editor::SelectLine cmd-l
+zed mac editor::Format cmd-shift-i
+zed mac editor::SignatureHelp cmd-i
+zed mac editor::NewlineBelow cmd-enter
+zed mac editor::NewlineAbove cmd-shift-enter
+zed mac editor::Find cmd-f
+zed mac editor::Find alt-cmd-l
+zed mac workspace::PreviousTab alt-cmd-left
+zed mac workspace::PreviousTab cmd-{
+zed mac workspace::NextTab alt-cmd-right
+zed mac workspace::NextTab cmd-}
+zed mac workspace::CloseOthers alt-cmd-t
+zed mac workspace::CloseAll cmd-k w
+zed mac workspace::CloseAll cmd-k cmd-w
+zed mac workspace::ShowSearch cmd-f
+zed mac editor::FindNext cmd-g
+zed mac editor::FindPrevious cmd-shift-g
+zed mac editor::Outdent cmd-[
+zed mac editor::Indent cmd-]
+zed mac editor::CursorAbove ctrl-cmd-p
+zed mac editor::CursorAbove alt-cmd-up
+zed mac editor::CursorBelow ctrl-cmd-n
+zed mac editor::CursorBelow alt-cmd-down
+zed mac editor::DeleteLine cmd-shift-k
+zed mac editor::MoveLineUp alt-up
+zed mac editor::MoveLineDown alt-down
+zed mac editor::DuplicateUp alt-shift-up
+zed mac editor::DuplicateDown alt-shift-down
+zed mac editor::ShrinkSelection ctrl-cmd-left
+zed mac editor::ExpandSelection ctrl-cmd-right
+zed mac editor::ExpandSelection ctrl-shift-right
+zed mac editor::ShrinkSelection ctrl-shift-left
+zed mac editor::SelectNext cmd-d
+zed mac editor::SelectAllMatches cmd-shift-l
+zed mac editor::SelectAllMatches cmd-f2
+zed mac editor::Hover cmd-k cmd-i
+zed mac editor::ToggleComment cmd-/
+zed mac editor::NextProblem f8
+zed mac editor::PreviousProblem shift-f8
+zed mac editor::Rename f2
+zed mac editor::GoToDefinition f12
+zed mac editor::GoToTypeDefinition cmd-f12
+zed mac editor::GoToImplementation shift-f12
+zed mac editor::FindReferences alt-shift-f12
+zed mac editor::GoToBracket cmd-|
+zed mac editor::GoToBracket ctrl-m
+zed mac editor::Fold alt-cmd-[
+zed mac editor::Unfold alt-cmd-]
+zed mac editor::ToggleFold cmd-k cmd-l
+zed mac editor::FoldRecursively cmd-k cmd-[
+zed mac editor::UnfoldRecursively cmd-k cmd-]
+zed mac editor::FoldLevel1 cmd-k cmd-1
+zed mac editor::FoldLevel2 cmd-k cmd-2
+zed mac editor::FoldLevel3 cmd-k cmd-3
+zed mac editor::FoldLevel4 cmd-k cmd-4
+zed mac editor::FoldLevel5 cmd-k cmd-5
+zed mac editor::FoldLevel6 cmd-k cmd-6
+zed mac editor::FoldLevel7 cmd-k cmd-7
+zed mac editor::FoldAll cmd-k cmd-0
+zed mac editor::UnfoldAll cmd-k cmd-j
+zed mac editor::Complete ctrl-space
+zed mac editor::CodeActions cmd-.
+zed mac workspace::CopyPath cmd-k p
+zed mac workspace::GoToSymbol cmd-shift-o
+zed mac workspace::GoToLine ctrl-g
+zed mac workspace::GoBack ctrl--
+zed mac workspace::GoForward ctrl-_
+zed mac workspace::OpenFolder cmd-o
+zed mac workspace::ToggleFullScreen fn-f
+zed mac workspace::ToggleFullScreen ctrl-cmd-f
+zed mac workspace::OpenRecent alt-cmd-o
+zed mac workspace::OpenRecent ctrl-r
+zed mac workspace::SwitchBranch ctrl-cmd-b
+zed mac terminal::NewTerminal ctrl-~
+zed mac workspace::Save cmd-s
+zed mac workspace::SaveWithoutFormatting cmd-k s
+zed mac workspace::SaveAs cmd-shift-s
+zed mac workspace::NewWindow cmd-shift-n
+zed mac workspace::ToggleTerminal ctrl-`
+zed mac workspace::ToggleSidebar cmd-b
+zed mac workspace::ToggleAgent alt-cmd-b
+zed mac workspace::ToggleAgent cmd-r
+zed mac workspace::ToggleTerminal cmd-j
+zed mac workspace::ShowSearch cmd-shift-f
+zed mac workspace::ShowSearch cmd-shift-h
+zed mac workspace::ReopenTab cmd-shift-t
+zed mac workspace::OpenKeymap cmd-k cmd-s
+zed mac workspace::SelectTheme cmd-k cmd-t
+zed mac workspace::PreviousTab ctrl-shift-tab
+zed mac workspace::NextTab ctrl-tab
+zed mac workspace::OpenPalette cmd-shift-p
+zed mac workspace::ShowProblems cmd-shift-m
+zed mac workspace::ShowExplorer cmd-shift-e
+zed mac workspace::ShowGit ctrl-shift-g
+zed mac workspace::AskAgent cmd-?
+zed mac workspace::SaveAll alt-cmd-s
+zed mac workspace::SelectLanguage cmd-k m
+zed mac workspace::CloseTab cmd-w
+zed mac editor::JoinLines ctrl-j
+zed mac workspace::CopyPath alt-cmd-c
+zed mac explorer::RenamePath f2
+zed mac explorer::DeletePath cmd-backspace
+zed mac explorer::DeleteForever cmd-delete
+zed mac explorer::DeleteForever alt-cmd-backspace
+zed mac terminal::CopyText cmd-c
+zed mac terminal::PasteText cmd-v
+zed mac terminal::ClearTerminal cmd-k
+zed mac terminal::NewTerminal cmd-n
+zed mac workspace::OpenFiles cmd-p
+jetbrains linux workspace::ZoomReset ctrl-alt-)
+jetbrains linux workspace::ZoomOut ctrl-alt-_
+jetbrains linux workspace::ZoomIn ctrl-alt-+
+jetbrains linux editor::FindReferences ctrl-alt-7
+jetbrains linux workspace::ZoomIn alt->
+jetbrains linux workspace::ZoomOut alt-<
+jetbrains linux editor::GoToBracket ctrl-shift-m
+jetbrains linux workspace::NewFile ctrl-alt-shift-insert
+jetbrains linux workspace::NextTab ctrl-tab
+jetbrains linux editor::PreviousChange ctrl-alt-shift-up
+jetbrains linux editor::NextChange ctrl-alt-shift-down
+jetbrains linux editor::DeleteWordRight ctrl-delete
+jetbrains linux editor::Rename shift-f6
+jetbrains linux editor::ToggleComment ctrl-/
+jetbrains linux workspace::ShowGit alt-0
+jetbrains linux workspace::OpenGraph alt-9
+jetbrains linux workspace::ShowProblems alt-6
+jetbrains linux workspace::ShowSearch alt-3
+jetbrains linux workspace::ShowExplorer alt-1
+jetbrains linux workspace::ShowSearch ctrl-shift-r
+jetbrains linux editor::Complete ctrl-shift-space
+jetbrains linux editor::FoldAll ctrl-_
+jetbrains linux workspace::GoForward ctrl-alt-right
+jetbrains linux workspace::SaveAs ctrl-shift-s
+jetbrains linux workspace::SaveAll ctrl-s
+jetbrains linux editor::SelectAll ctrl-a
+jetbrains linux editor::ExpandSelection ctrl-w
+jetbrains linux editor::MoveLineUp alt-shift-up
+jetbrains linux editor::MoveLineDown alt-shift-down
+jetbrains linux editor::MoveLineUp ctrl-shift-up
+jetbrains linux editor::MoveLineDown ctrl-shift-down
+jetbrains linux editor::ShrinkSelection ctrl-shift-w
+jetbrains linux editor::MoveWordRight ctrl-right
+jetbrains linux editor::SelectWordRight ctrl-shift-right
+jetbrains linux editor::Complete ctrl-space
+jetbrains linux workspace::NextTab alt-shift-right
+jetbrains linux workspace::NextTab alt-right
+jetbrains linux editor::FindNext ctrl-l
+jetbrains linux editor::FindNext f3
+jetbrains linux editor::Redo alt-shift-backspace
+jetbrains linux editor::Redo ctrl-shift-z
+jetbrains linux editor::PreviousProblem shift-f2
+jetbrains linux editor::SelectWordLeft ctrl-shift-left
+jetbrains linux editor::MoveStart ctrl-home
+jetbrains linux editor::NextProblem f2
+jetbrains linux editor::RevertChange ctrl-alt-z
+jetbrains linux editor::Paste shift-insert
+jetbrains linux editor::Paste ctrl-v
+jetbrains linux editor::Hover ctrl-f1
+jetbrains linux editor::DeleteLine ctrl-y
+jetbrains linux editor::GoToImplementation ctrl-alt-b
+jetbrains linux editor::MoveFinish ctrl-end
+jetbrains linux editor::Find alt-f3
+jetbrains linux editor::Find ctrl-f
+jetbrains linux editor::SelectStart ctrl-shift-home
+jetbrains linux editor::NewlineAbove ctrl-alt-enter
+jetbrains linux editor::NewlineBelow shift-enter
+jetbrains linux editor::SelectFinish ctrl-shift-end
+jetbrains linux workspace::ShowSearch ctrl-shift-f
+jetbrains linux workspace::GoToLine ctrl-g
+jetbrains linux editor::ToggleCase ctrl-shift-u
+jetbrains linux editor::DuplicateDown ctrl-d
+jetbrains linux editor::FindPrevious ctrl-shift-l
+jetbrains linux editor::FindPrevious shift-f3
+jetbrains linux editor::FoldRecursively ctrl-alt--
+jetbrains linux editor::Fold ctrl--
+jetbrains linux editor::UnfoldAll ctrl-+
+jetbrains linux editor::CodeActions alt-enter
+jetbrains linux editor::SignatureHelp ctrl-p
+jetbrains linux workspace::CopyPath ctrl-shift-c
+jetbrains linux editor::Copy ctrl-insert
+jetbrains linux editor::Copy ctrl-c
+jetbrains linux editor::DeleteWordLeft ctrl-backspace
+jetbrains linux editor::Cut shift-delete
+jetbrains linux editor::Cut ctrl-x
+jetbrains linux editor::UnfoldRecursively ctrl-alt-=
+jetbrains linux editor::Unfold ctrl-=
+jetbrains linux editor::Replace ctrl-r
+jetbrains linux workspace::CloseTab ctrl-f4
+jetbrains linux workspace::ToggleTerminal alt-f12
+jetbrains linux workspace::OpenFiles ctrl-shift-n
+jetbrains linux editor::Hover ctrl-q
+jetbrains linux editor::MoveWordLeft ctrl-left
+jetbrains linux workspace::SelectTheme ctrl-`
+jetbrains linux workspace::OpenRecentFile ctrl-e
+jetbrains linux workspace::PreviousTab alt-shift-left
+jetbrains linux workspace::PreviousTab alt-left
+jetbrains linux editor::ScrollLineDown ctrl-down
+jetbrains linux workspace::GoBack ctrl-alt-left
+jetbrains linux workspace::GoToSymbol ctrl-f12
+jetbrains linux workspace::OpenPalette ctrl-shift-a
+jetbrains linux workspace::OpenFiles ctrl-n
+jetbrains linux workspace::CloseTab ctrl-shift-f4
+jetbrains linux editor::ScrollLineUp ctrl-up
+jetbrains linux editor::Undo alt-backspace
+jetbrains linux editor::Undo ctrl-z
+jetbrains linux editor::GoToTypeDefinition ctrl-shift-b
+jetbrains linux editor::GoToDefinition ctrl-b
+jetbrains linux editor::CursorsAtLineEnds alt-shift-g
+jetbrains linux editor::SelectAllMatches ctrl-alt-shift-j
+jetbrains linux editor::SelectNext alt-j
+jetbrains linux editor::Format ctrl-alt-l
+jetbrains linux editor::JoinLines ctrl-shift-j
+jetbrains linux editor::FindReferences alt-f7
+jetbrains linux workspace::OpenSettings ctrl-alt-s
+jetbrains linux workspace::OpenFiles shift shift
+jetbrains linux workspace::PreviousTab ctrl-shift-tab
+jetbrains linux workspace::ShowGit ctrl-k
+jetbrains linux workspace::SwitchBranch ctrl-~
+jetbrains mac workspace::ZoomReset ctrl-alt-0
+jetbrains mac workspace::ZoomOut ctrl-alt--
+jetbrains mac workspace::ZoomIn ctrl-alt-=
+jetbrains mac workspace::ZoomIn ctrl->
+jetbrains mac workspace::ZoomOut ctrl-<
+jetbrains mac editor::GoToBracket ctrl-m
+jetbrains mac workspace::NewFile cmd-shift-n
+jetbrains mac workspace::GoForward alt-cmd-right
+jetbrains mac workspace::GoForward cmd-]
+jetbrains mac workspace::GoBack alt-cmd-left
+jetbrains mac workspace::GoBack cmd-[
+jetbrains mac workspace::NextTab ctrl-right
+jetbrains mac workspace::NextTab cmd-}
+jetbrains mac workspace::PreviousTab ctrl-left
+jetbrains mac workspace::PreviousTab cmd-{
+jetbrains mac workspace::SelectTheme ctrl-`
+jetbrains mac editor::Undo cmd-z
+jetbrains mac workspace::ToggleFullScreen ctrl-cmd-f
+jetbrains mac workspace::GoToLine cmd-l
+jetbrains mac workspace::OpenFiles cmd-shift-o
+jetbrains mac workspace::OpenFiles cmd-o
+jetbrains mac editor::SelectAllMatches ctrl-cmd-g
+jetbrains mac editor::SelectNext ctrl-g
+jetbrains mac editor::FindPrevious cmd-shift-g
+jetbrains mac editor::FindNext cmd-g
+jetbrains mac editor::Find cmd-f
+jetbrains mac workspace::ShowSearch cmd-shift-f
+jetbrains mac workspace::ShowSearch cmd-shift-r
+jetbrains mac workspace::CloseTab ctrl-shift-f4
+jetbrains mac workspace::CloseTab cmd-w
+jetbrains mac editor::DeleteLine cmd-backspace
+jetbrains mac editor::ShrinkSelection alt-down
+jetbrains mac editor::ExpandSelection alt-up
+jetbrains mac workspace::NextTab ctrl-tab
+jetbrains mac editor::PreviousChange ctrl-alt-shift-up
+jetbrains mac editor::NextChange ctrl-alt-shift-down
+jetbrains mac editor::FindPrevious ctrl-shift-l
+jetbrains mac editor::FindPrevious shift-f3
+jetbrains mac editor::FindNext ctrl-l
+jetbrains mac editor::FindNext f3
+jetbrains mac editor::JoinLines ctrl-shift-j
+jetbrains mac editor::GoToTypeDefinition ctrl-shift-b
+jetbrains mac editor::GoToTypeDefinition cmd-shift-b
+jetbrains mac editor::GoToDefinition cmd-b
+jetbrains mac workspace::Quit cmd-q
+jetbrains mac workspace::ShowGit cmd-0
+jetbrains mac workspace::OpenGraph cmd-9
+jetbrains mac workspace::ShowProblems cmd-6
+jetbrains mac workspace::ShowSearch cmd-3
+jetbrains mac workspace::ShowExplorer cmd-1
+jetbrains mac editor::MoveWordRight ctrl-alt-f
+jetbrains mac editor::MoveWordRight alt-right
+jetbrains mac editor::SelectWordRight ctrl-alt-shift-f
+jetbrains mac editor::SelectWordRight alt-shift-right
+jetbrains mac workspace::NextTab ctrl-shift-right
+jetbrains mac editor::SelectWordLeft ctrl-alt-shift-b
+jetbrains mac editor::SelectWordLeft alt-shift-left
+jetbrains mac editor::NewlineBelow shift-enter
+jetbrains mac editor::DeleteWordRight alt-delete
+jetbrains mac editor::DeleteWordLeft alt-backspace
+jetbrains mac editor::Hover ctrl-j
+jetbrains mac editor::Hover f1
+jetbrains mac editor::MoveWordLeft alt-left
+jetbrains mac workspace::PreviousTab ctrl-shift-left
+jetbrains mac editor::Complete ctrl-shift-space
+jetbrains mac editor::Complete ctrl-space
+jetbrains mac workspace::OpenSettings cmd-,
+jetbrains mac editor::Rename shift-f6
+jetbrains mac editor::ToggleComment cmd-/
+jetbrains mac editor::FoldAll cmd-_
+jetbrains mac workspace::SaveAs cmd-shift-s
+jetbrains mac workspace::SaveAll cmd-s
+jetbrains mac editor::SelectAll cmd-a
+jetbrains mac editor::MoveLineUp alt-shift-up
+jetbrains mac editor::MoveLineDown alt-shift-down
+jetbrains mac editor::MoveLineUp cmd-shift-up
+jetbrains mac editor::MoveLineDown cmd-shift-down
+jetbrains mac editor::Redo alt-shift-backspace
+jetbrains mac editor::Redo cmd-shift-z
+jetbrains mac editor::PreviousProblem shift-f2
+jetbrains mac editor::MoveStart cmd-home
+jetbrains mac editor::NextProblem f2
+jetbrains mac editor::RevertChange alt-cmd-z
+jetbrains mac editor::Paste shift-insert
+jetbrains mac editor::Paste cmd-v
+jetbrains mac editor::Hover cmd-f1
+jetbrains mac editor::GoToImplementation alt-cmd-b
+jetbrains mac editor::MoveFinish cmd-end
+jetbrains mac editor::SelectStart cmd-shift-home
+jetbrains mac editor::NewlineAbove alt-cmd-enter
+jetbrains mac editor::SelectFinish cmd-shift-end
+jetbrains mac editor::ToggleCase cmd-shift-u
+jetbrains mac editor::DuplicateDown cmd-d
+jetbrains mac editor::FoldRecursively alt-cmd--
+jetbrains mac editor::Fold cmd--
+jetbrains mac editor::UnfoldAll cmd-+
+jetbrains mac editor::CodeActions alt-enter
+jetbrains mac editor::SignatureHelp cmd-p
+jetbrains mac workspace::CopyPath cmd-shift-c
+jetbrains mac editor::Copy cmd-insert
+jetbrains mac editor::Copy cmd-c
+jetbrains mac editor::Cut shift-delete
+jetbrains mac editor::Cut cmd-x
+jetbrains mac editor::UnfoldRecursively alt-cmd-=
+jetbrains mac editor::Unfold cmd-=
+jetbrains mac editor::Replace cmd-r
+jetbrains mac workspace::ToggleTerminal alt-f12
+jetbrains mac workspace::OpenRecentFile cmd-e
+jetbrains mac workspace::GoToSymbol cmd-f12
+jetbrains mac workspace::OpenPalette cmd-shift-a
+jetbrains mac editor::CursorsAtLineEnds alt-shift-g
+jetbrains mac editor::Format alt-cmd-l
+jetbrains mac editor::FindReferences alt-cmd-f7
+jetbrains mac editor::FindReferences alt-f7
+jetbrains mac workspace::OpenFiles shift shift
+jetbrains mac workspace::PreviousTab ctrl-shift-tab
+jetbrains mac workspace::ShowGit cmd-k

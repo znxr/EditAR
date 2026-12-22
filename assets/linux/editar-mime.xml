@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/typescript">
+    <comment>TypeScript</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ts"/>
+    <glob pattern="*.mts"/>
+    <glob pattern="*.cts"/>
+  </mime-type>
+  <mime-type type="text/tsx">
+    <comment>TypeScript JSX</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.tsx"/>
+  </mime-type>
+  <mime-type type="text/jsx">
+    <comment>JavaScript JSX</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsx"/>
+  </mime-type>
+  <mime-type type="text/x-blade">
+    <comment>Blade template</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.blade.php"/>
+  </mime-type>
+  <mime-type type="application/x-php">
+    <comment>PHP</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.phtml"/>
+  </mime-type>
+  <mime-type type="text/x-vue">
+    <comment>Vue component</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.vue"/>
+  </mime-type>
+  <mime-type type="text/x-svelte">
+    <comment>Svelte component</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.svelte"/>
+  </mime-type>
+  <mime-type type="text/x-astro">
+    <comment>Astro component</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.astro"/>
+  </mime-type>
+  <mime-type type="text/x-less">
+    <comment>Less style sheet</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.less"/>
+  </mime-type>
+  <mime-type type="text/x-stylus">
+    <comment>Stylus style sheet</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.styl"/>
+  </mime-type>
+  <mime-type type="text/mdx">
+    <comment>MDX document</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.mdx"/>
+  </mime-type>
+  <mime-type type="application/json">
+    <comment>JSON</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsonc"/>
+    <glob pattern="*.json5"/>
+    <glob pattern="*.webmanifest"/>
+  </mime-type>
+  <mime-type type="text/x-graphql">
+    <comment>GraphQL</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.graphql"/>
+    <glob pattern="*.gql"/>
+  </mime-type>
+  <mime-type type="text/x-prisma">
+    <comment>Prisma schema</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.prisma"/>
+  </mime-type>
+  <mime-type type="text/x-protobuf">
+    <comment>Protocol Buffers</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.proto"/>
+  </mime-type>
+  <mime-type type="text/x-terraform">
+    <comment>Terraform</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.tf"/>
+    <glob pattern="*.tfvars"/>
+    <glob pattern="*.hcl"/>
+  </mime-type>
+  <mime-type type="text/x-zig">
+    <comment>Zig</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.zig"/>
+  </mime-type>
+  <mime-type type="text/x-swift">
+    <comment>Swift</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.swift"/>
+  </mime-type>
+  <mime-type type="text/x-kotlin">
+    <comment>Kotlin</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.kts"/>
+  </mime-type>
+  <mime-type type="text/x-clojure">
+    <comment>Clojure</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.clj"/>
+    <glob pattern="*.cljs"/>
+    <glob pattern="*.edn"/>
+  </mime-type>
+  <mime-type type="text/x-fsharp">
+    <comment>F#</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.fs"/>
+    <glob pattern="*.fsx"/>
+  </mime-type>
+  <mime-type type="text/x-r">
+    <comment>R</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.r"/>
+    <glob pattern="*.R"/>
+  </mime-type>
+  <mime-type type="text/x-solidity">
+    <comment>Solidity</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.sol"/>
+  </mime-type>
+  <mime-type type="text/x-shader">
+    <comment>Shader</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.hlsl"/>
+    <glob pattern="*.glsl"/>
+    <glob pattern="*.wgsl"/>
+    <glob pattern="*.vert"/>
+    <glob pattern="*.frag"/>
+  </mime-type>
+  <mime-type type="text/x-ejs">
+    <comment>EJS template</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ejs"/>
+  </mime-type>
+  <mime-type type="text/x-handlebars">
+    <comment>Handlebars template</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.hbs"/>
+  </mime-type>
+  <mime-type type="text/x-pug">
+    <comment>Pug template</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.pug"/>
+  </mime-type>
+  <mime-type type="text/x-http-request">
+    <comment>HTTP request</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.http"/>
+    <glob pattern="*.rest"/>
+  </mime-type>
+  <mime-type type="text/x-vim">
+    <comment>Vim script</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.vim"/>
+  </mime-type>
+  <mime-type type="application/x-shellscript">
+    <comment>Shell script</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.bash"/>
+    <glob pattern="*.zsh"/>
+    <glob pattern="*.fish"/>
+  </mime-type>
+  <mime-type type="text/x-code-config">
+    <comment>Configuration</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern=".env"/>
+    <glob pattern=".env.*"/>
+    <glob pattern="*.env"/>
+    <glob pattern="*.ini"/>
+    <glob pattern="*.conf"/>
+    <glob pattern="*.cfg"/>
+    <glob pattern="*.properties"/>
+    <glob pattern="*.lock"/>
+    <glob pattern=".gitignore"/>
+    <glob pattern=".gitattributes"/>
+    <glob pattern=".gitmodules"/>
+    <glob pattern=".dockerignore"/>
+    <glob pattern=".editorconfig"/>
+    <glob pattern=".npmrc"/>
+    <glob pattern=".prettierrc"/>
+    <glob pattern=".eslintrc"/>
+    <glob pattern=".babelrc"/>
+  </mime-type>
+</mime-info>

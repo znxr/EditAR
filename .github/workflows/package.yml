@@ -1,0 +1,113 @@
+name: Installers
+
+on:
+  push:
+    branches:
+      - "installers/**"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which system to try
+        type: choice
+        default: both
+        options:
+          - both
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Install, open and update on macOS
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private && inputs.target != 'windows' && !contains(github.ref_name, 'windows') }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: installers
+          cache-on-failure: true
+
+      - name: Build two versions
+        run: |
+          set -euo pipefail
+          for version in 9.9.9 0.1.0; do
+            sed -i '' "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+            cargo build --release -p editar -p updater
+            packaging/macos/build-dmg.sh "$version"
+          done
+
+      - name: Install, open and update
+        run: packaging/macos/try.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: editar-macos
+          path: |
+            dist/*-0.1.0-*.dmg
+            dist/shots
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Install, open and update on Windows
+    if: ${{ !endsWith(github.repository, '-Private') && !github.event.repository.private && inputs.target != 'macos' && !contains(github.ref_name, 'macos') }}
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: installers
+          cache-on-failure: true
+
+      - name: Build two versions
+        shell: pwsh
+        run: |
+          foreach ($version in "9.9.9", "0.1.0") {
+            (Get-Content Cargo.toml) -replace '^version = ".*"$', "version = `"$version`"" | Set-Content Cargo.toml
+            cargo build --release -p editar -p updater
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:EDITAR_VERSION = $version
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q packaging\windows\editar.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Install, open and update
+        shell: pwsh
+        run: packaging\windows\try.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: editar-windows
+          path: |
+            dist/*-0.1.0-*-setup.exe
+            dist/shots
+          if-no-files-found: error
+          retention-days: 7

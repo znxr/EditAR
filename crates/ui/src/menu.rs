@@ -1,0 +1,11 @@
+gpui::actions!(
+    menu,
+    [
+        Cancel,
+        Confirm,
+        SelectNext,
+        SelectPrevious,
+        SelectFirst,
+        SelectLast,
+    ]
+);
