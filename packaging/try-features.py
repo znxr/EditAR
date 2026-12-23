@@ -429,35 +429,49 @@ def tickets():
 
 
 def remote():
-    server = Path("/usr/sbin/sshd") if not WINDOWS else Path("C:/Program Files/Git/usr/bin/sshd.exe")
-    if not os.environ.get("CI") or not server.exists():
-        print("skipped remote folders: no ssh server to try with", flush=True)
+    server = Path("C:/Windows/System32/OpenSSH/sshd.exe" if WINDOWS else "/usr/sbin/sshd")
+    if not os.environ.get("CI"):
+        print("skipped remote folders: they change the ssh settings of this user", flush=True)
+        return
+    if not check("remote: there is an ssh server to try with", server.exists()):
         return
     keys, folder = BASE / "ssh", BASE / "far"
     keys.mkdir()
     folder.mkdir()
     (folder / "notes.txt").write_text("first\n", encoding="utf-8", newline="\n")
-    unix = lambda path: subprocess.run([str(server.with_name("cygpath.exe")), "-u", str(path)], capture_output=True, text=True).stdout.strip() if WINDOWS else str(path)
-    make = str(server.with_name("ssh-keygen.exe")) if WINDOWS else "ssh-keygen"
+    there = folder.as_posix()
     for name in ("host", "me"):
-        run(make, "-q", "-t", "ed25519", "-N", "", "-f", unix(keys / name))
-    (keys / "sshd.conf").write_text(
-        f"Port 2222\nListenAddress 127.0.0.1\nHostKey {unix(keys / 'host')}\nAuthorizedKeysFile {unix(keys / 'me.pub')}\nPidFile none\nStrictModes no\nUsePAM no\n",
-        encoding="utf-8",
-    )
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys / name))
+    daemon = None
+    if WINDOWS:
+        there = f"/{there[0].lower()}{there[2:]}"
+        allowed = "C:\\ProgramData\\ssh\\administrators_authorized_keys"
+        script(
+            "$ErrorActionPreference = 'Stop'; Set-Service sshd -StartupType Manual; Start-Service sshd;"
+            f"Copy-Item '{keys / 'me.pub'}' '{allowed}';"
+            f"icacls '{allowed}' /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F';"
+            "New-Item 'HKLM:\\SOFTWARE\\OpenSSH' -Force | Out-Null;"
+            "New-ItemProperty 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -Value 'C:\\Program Files\\Git\\bin\\bash.exe' -Force | Out-Null;"
+            "Restart-Service sshd"
+        )
+    else:
+        (keys / "sshd.conf").write_text(
+            f"Port 2222\nListenAddress 127.0.0.1\nHostKey {keys / 'host'}\nAuthorizedKeysFile {keys / 'me.pub'}\nPidFile none\nStrictModes no\nUsePAM no\n",
+            encoding="utf-8",
+        )
+        daemon = subprocess.Popen([str(server), "-D", "-e", "-f", str(keys / "sshd.conf")], stderr=open(SHOTS / "sshd.txt", "w"))
     own = Path.home() / ".ssh"
     own.mkdir(mode=0o700, exist_ok=True)
     with open(own / "config", "a", encoding="utf-8") as config:
-        config.write(f"\nHost far\n  HostName 127.0.0.1\n  Port 2222\n  IdentityFile {(keys / 'me').as_posix()}\n  StrictHostKeyChecking accept-new\n")
-    daemon = subprocess.Popen([str(server), "-D", "-e", "-f", unix(keys / "sshd.conf")], stderr=open(SHOTS / "sshd.txt", "w"))
+        config.write(f"\nHost far\n  HostName 127.0.0.1\n  Port {22 if WINDOWS else 2222}\n  IdentityFile {(keys / 'me').as_posix()}\n  StrictHostKeyChecking accept-new\n")
     time.sleep(3)
-    tried = subprocess.run(["ssh", "-o", "BatchMode=yes", "far", "echo ready"], capture_output=True, text=True, timeout=60)
-    print("ssh answers:", tried.stdout.strip(), tried.stderr.strip()[:500], flush=True)
+    tried = subprocess.run(["ssh", "-o", "BatchMode=yes", "far", "exec sh -lc 'echo ready; pwd'"], capture_output=True, text=True, timeout=60)
+    print("ssh answers:", shutil.which("ssh"), tried.stdout.split(), tried.stderr.strip()[:500], flush=True)
     start(WORK)
     command("open a folder over ssh")
     write("another computer")
     press("Enter", wait=1.5)
-    write(f"far:{unix(folder)}")
+    write(f"far:{there}")
     press("Enter", wait=15)
     shot("remote-1-open")
     press("Enter", wait=3)
@@ -469,7 +483,8 @@ def remote():
     check("remote: a saved file reaches the other computer", text.startswith("mine "))
     is_open("after the remote folder")
     stop()
-    daemon.terminate()
+    if daemon:
+        daemon.terminate()
 
 
 def main():
