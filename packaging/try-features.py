@@ -461,7 +461,7 @@ def remote():
         )
         daemon = subprocess.Popen([str(server), "-D", "-e", "-f", str(keys / "sshd.conf")], stderr=open(SHOTS / "sshd.txt", "w"))
     own = Path.home() / ".ssh"
-    own.mkdir(mode=0o700, exist_ok=True)
+    own.mkdir(**({} if WINDOWS else {"mode": 0o700}), exist_ok=True)
     with open(own / "config", "a", encoding="utf-8") as config:
         config.write(f"\nHost far\n  HostName 127.0.0.1\n  Port {22 if WINDOWS else 2222}\n  IdentityFile {(keys / 'me').as_posix()}\n  StrictHostKeyChecking accept-new\n")
     time.sleep(3)
@@ -472,7 +472,9 @@ def remote():
     write("another computer")
     press("Enter", wait=1.5)
     write(f"far:{there}")
-    press("Enter", wait=15)
+    press("Enter", wait=4)
+    shot("remote-0-opening")
+    time.sleep(11)
     shot("remote-1-open")
     press("Enter", wait=3)
     open_file("notes.txt")
