@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
 
 use gpui::{Animation, AnimationElement, AnimationExt, IntoElement};
 
@@ -59,11 +62,12 @@ impl Motion {
         if self.to == target {
             return false;
         }
+        let calm = theme::CALM.load(Relaxed);
         *self = Self {
             turn: self.turn + 1,
-            from: self.value(),
+            from: if calm { target } else { self.value() },
             to: target,
-            started: Some(Instant::now()),
+            started: (!calm).then(Instant::now),
         };
         true
     }
@@ -98,7 +102,7 @@ impl Glide {
 
     pub fn left(&self) -> Option<f32> {
         let progress = progress(self.started, GLIDE);
-        (progress < 1.).then(|| self.from * (1. - ease(progress)))
+        (progress < 1. && !theme::CALM.load(Relaxed)).then(|| self.from * (1. - ease(progress)))
     }
 }
 

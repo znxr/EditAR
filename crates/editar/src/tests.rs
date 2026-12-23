@@ -46,6 +46,7 @@ pub enum Scope {
     All,
     Failed,
     File(PathBuf),
+    Files(Vec<PathBuf>),
     Test(PathBuf, String, String),
 }
 
@@ -81,6 +82,8 @@ pub struct Tests {
     run: Option<Run>,
     last: Option<(Scope, bool)>,
     took: Option<Duration>,
+    broken: bool,
+    proving: Option<Task<()>>,
     lines: Rc<Vec<SharedString>>,
     side: Side,
     covered: Vec<(PathBuf, SharedString, Lines)>,
@@ -91,6 +94,14 @@ pub struct Tests {
 }
 
 impl EventEmitter<TestEvent> for Tests {}
+
+pub enum Verdict {
+    Running,
+    None,
+    Broken,
+    Stopped,
+    Done(usize, usize),
+}
 
 #[derive(Default, PartialEq)]
 pub struct Proof {
@@ -167,6 +178,8 @@ impl Tests {
             run: None,
             last: None,
             took: None,
+            broken: false,
+            proving: None,
             lines: Rc::default(),
             side: Side::Result,
             covered: Vec::new(),
@@ -287,9 +300,9 @@ impl Tests {
         self.lay_out(cx);
     }
 
-    fn counts(&self) -> [usize; 5] {
+    fn counts(&self, wanted: impl Fn(&File) -> bool) -> [usize; 5] {
         let mut out = [0; 5];
-        for file in &self.files {
+        for file in self.files.iter().filter(|file| wanted(file)) {
             for (ix, test) in file.tests.iter().enumerate() {
                 let whole = !test.inner && file.tests.get(ix + 1).is_some_and(|next| next.inner);
                 out[test.state as usize] += !whole as usize;
@@ -334,6 +347,80 @@ impl Tests {
         Some(Scope::Test(path.into(), found.group, found.name))
     }
 
+    pub fn prove(&mut self, changed: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let allowed = self
+            .roots
+            .iter()
+            .all(|(_, root)| crate::trust::allows(root));
+        let own = matches!(self.last, Some((Scope::Files(_), _)));
+        if !allowed || self.run.is_some() && !own {
+            return;
+        }
+        self.stop(cx);
+        let roots = self.roots.clone();
+        let work = git::query(cx, move || {
+            let files = roots.iter().flat_map(|(label, root)| scan(label, root));
+            files
+                .filter(|file| {
+                    let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+                    changed.iter().any(|one| find::uses(&file.path, &text, one))
+                })
+                .map(|file| file.path)
+                .collect::<Vec<_>>()
+        });
+        self.proving = Some(cx.spawn(async move |this, cx| {
+            let files = work.await;
+            this.update(cx, |this, cx| {
+                this.proving = None;
+                let scope = Scope::Files(files.clone());
+                if files.is_empty() {
+                    this.last = Some((scope, false));
+                } else {
+                    this.start(scope, false, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn verdict(&self) -> Option<Verdict> {
+        if self.proving.is_some() {
+            return Some(Verdict::Running);
+        }
+        let wanted = self.wanted.as_ref().or(self.last.as_ref());
+        let Some((Scope::Files(files), _)) = wanted else {
+            return None;
+        };
+        if files.is_empty() {
+            return Some(Verdict::None);
+        }
+        if self.run.is_some() || self.wanted.is_some() {
+            return Some(Verdict::Running);
+        }
+        let [_, _, passed, _, failed] = self.counts(|file| files.contains(&file.path));
+        Some(match self.took {
+            None => Verdict::Stopped,
+            Some(_) if self.broken && failed == 0 || passed + failed == 0 => Verdict::Broken,
+            Some(_) => Verdict::Done(passed, failed),
+        })
+    }
+
+    pub fn failures(&self) -> String {
+        let all = self
+            .files
+            .iter()
+            .flat_map(|file| file.tests.iter().map(move |test| (file, test)));
+        let failed = all.filter(|(_, test)| test.state == State::Failed).take(10);
+        failed
+            .map(|(file, test)| {
+                let detail: String = test.detail.chars().take(1500).collect();
+                format!("{} in {}\n{detail}\n\n", test.found.name, file.shown)
+            })
+            .collect()
+    }
+
     pub fn repeat(&mut self, cx: &mut Context<Self>) {
         match self.last.clone() {
             Some((scope, cover)) => self.start(scope, cover, cx),
@@ -363,6 +450,7 @@ impl Tests {
                 Scope::All => true,
                 Scope::Failed => test.state == State::Failed,
                 Scope::File(path) => *path == file.path,
+                Scope::Files(paths) => paths.contains(&file.path),
                 Scope::Test(path, group, name) => {
                     *path == file.path && (&test.found.group, &test.found.name) == (group, name)
                 }
@@ -394,7 +482,7 @@ impl Tests {
                 });
             match &scope {
                 Scope::All => {}
-                Scope::File(_)
+                Scope::File(_) | Scope::Files(_)
                     if file.unit.runner != find::Runner::Cargo
                         && file.unit.runner != find::Runner::Go =>
                 {
@@ -505,7 +593,9 @@ impl Tests {
             started: Instant::now(),
             _task: task,
         });
-        cx.emit(TestEvent::Started);
+        if !matches!(scope, Scope::Files(_)) {
+            cx.emit(TestEvent::Started);
+        }
         self.lay_out(cx);
         let at = (0..self.rows.len()).find(|ix| self.scope_of(*ix).as_ref() == Some(&scope));
         self.last = Some((scope, cover));
@@ -524,12 +614,13 @@ impl Tests {
     }
 
     fn end(&mut self, broken: bool, cx: &mut Context<Self>) {
+        self.broken = broken;
         self.took = self.run.take().map(|run| run.started.elapsed());
         self.settle();
         if !self.scanned {
             self.look(cx);
         }
-        let counts = self.counts();
+        let counts = self.counts(|_| true);
         let failed = counts[State::Failed as usize];
         if failed > 0 {
             if self.side == Side::Result {
@@ -559,7 +650,7 @@ impl Tests {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        (self.scan, self.wanted) = (None, None);
+        (self.scan, self.wanted, self.proving) = (None, None, None);
         if let Some(run) = self.run.take() {
             if let Some(child) = run.child.lock().ok().and_then(|mut child| child.take()) {
                 guard::stop(child);

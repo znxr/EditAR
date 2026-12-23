@@ -4,7 +4,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAC = sys.platform == "darwin"
@@ -15,8 +17,8 @@ SHOTS = ROOT / "dist/shots"
 BASE = Path.home() / "try-editar"
 WORK = BASE / "work"
 OUT = WORK / "out"
-MAC_KEYS = {"F1": 122, "F4": 118, "F5": 96, "F9": 101, "F10": 109, "F12": 111, "Enter": 36, "Escape": 53, "Down": 125, "Home": 115}
-WINDOWS_KEYS = {"Enter": "{ENTER}", "Escape": "{ESC}", "Down": "{DOWN}", "Home": "{HOME}"}
+MAC_KEYS = {"F1": 122, "F4": 118, "F5": 96, "F9": 101, "F10": 109, "F12": 111, "Enter": 36, "Escape": 53, "Down": 125, "Home": 115, "Tab": 48}
+WINDOWS_KEYS = {"Enter": "{ENTER}", "Escape": "{ESC}", "Down": "{DOWN}", "Home": "{HOME}", "Tab": "{TAB}"}
 failures = []
 app = None
 
@@ -316,6 +318,160 @@ def pulls():
     stop()
 
 
+def routes():
+    folder = WORK / "routes"
+    folder.mkdir()
+    (folder / "app.js").write_text(
+        "async function load(id) {\n  return db.query('SELECT * FROM carts WHERE id = $1', [id])\n}\n\napp.get('/carts/:id', (req, res) => load(req.params.id))\n",
+        encoding="utf-8",
+    )
+    start(folder)
+    command("follow a route")
+    time.sleep(4)
+    press("Enter", wait=3)
+    shot("route-1-tables")
+    press("Down")
+    press("Down")
+    press("Enter", wait=2)
+    press("Home")
+    write("await ")
+    press("s", control=True, wait=2)
+    lines = (folder / "app.js").read_text(encoding="utf-8").split("\n")
+    check("a route leads to its query", "await" in lines[1])
+    stop()
+
+
+class Jira(BaseHTTPRequestHandler):
+    asked = []
+    status = {"name": "To do", "statusCategory": {"key": "new"}}
+
+    def log_message(self, *_):
+        pass
+
+    def answer(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        path = self.path.split("?")[0]
+        self.asked.append(f"{self.command} {path} {body}")
+        ana, leo = ({"accountId": f"u{ix}", "displayName": name} for ix, name in ((1, "Ana Ruiz"), (2, "Leo Park")))
+        fields = {"status": self.status, "updated": "2026-12-22T10:00:00.000+0000", "project": {"name": "Shop"}, "assignee": ana, "issuetype": {"name": "Task"}, "priority": {"name": "High"}}
+        ticket = lambda key, title, sprint: {"id": key, "key": key, "fields": {**fields, "summary": title, "customfield_7": sprint}}
+        if path.endswith("/transitions") and self.command == "POST":
+            Jira.status = {"name": "In progress", "statusCategory": {"key": "indeterminate"}}
+        answers = {
+            "field": [{"id": "customfield_7", "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}],
+            "jql": {"issues": [ticket("SHOP-1", "Apply the discount before taxes", [{"name": "Sprint 14", "state": "active"}]), ticket("SHOP-2", "Pay with a saved card", None)]},
+            "myself": ana,
+            "search": [ana, leo] if "assignable" in path else {"values": [{"key": "SHOP", "name": "Shop"}]},
+            "issuetypes": {"issueTypes": [{"id": "1", "name": "Task"}]},
+            "issue": {"id": "3", "key": "SHOP-3"},
+            "bulk": {"values": [leo]},
+            "SHOP-3": {**ticket("SHOP-3", "Try it", None), "transitions": [{"id": "21", "to": {"name": "In progress", "statusCategory": {"key": "indeterminate"}}}]},
+        }
+        data = json.dumps(answers.get(path.rsplit("/", 1)[-1])).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = answer
+
+
+def tickets():
+    folder = BASE / "shop"
+    folder.mkdir()
+    (folder / "cart.py").write_text("total = 1\n", encoding="utf-8")
+    git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder)
+    git("init", "-qb", "main")
+    git("add", "-A")
+    git("commit", "-qm", "start")
+    server = ThreadingHTTPServer(("127.0.0.1", 8765), Jira)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    seen = lambda *parts: any(all(part in one for part in parts) for one in Jira.asked)
+    start(folder)
+    command("tickets: github")
+    press("Tab")
+    press("Enter", wait=1)
+    for text in ("http://127.0.0.1:8765", "ana@example.com", "secret"):
+        write(text)
+        press("Enter" if text == "secret" else "Tab")
+    time.sleep(8)
+    shot("tickets-1-list")
+    lists = sum("search/jql" in one for one in Jira.asked)
+    check("tickets: the key is kept in the keychain and read back", lists > 1)
+    command("tickets: new")
+    time.sleep(3)
+    write("Try it")
+    press("Tab")
+    write("Hi @leo")
+    time.sleep(3)
+    shot("tickets-2-mention")
+    press("Enter")
+    press("Enter", control=True, wait=6)
+    shot("tickets-3-created")
+    check("tickets: one is created with its mention", seen("POST /rest/api/2/issue ", "Try it", "[~accountid:u2]"))
+    check("tickets: the new one is assigned", seen("/SHOP-3/assignee", "u1"))
+    press("Tab")
+    press("Enter", wait=3)
+    shot("tickets-4-start")
+    for _ in range(4):
+        press("Tab")
+    press("Enter", wait=6)
+    shot("tickets-5-started")
+    branch = subprocess.run(["git", "branch", "--show-current"], cwd=folder, capture_output=True, text=True).stdout
+    check("tickets: starting creates the branch", branch.startswith("SHOP-3"))
+    check("tickets: starting moves the ticket", seen("POST /rest/api/2/issue/SHOP-3/transitions", "21"))
+    command("file icons")
+    time.sleep(12)
+    shot("icons")
+    is_open("after the tickets and the icons")
+    stop()
+    server.shutdown()
+
+
+def remote():
+    server = Path("/usr/sbin/sshd") if not WINDOWS else Path("C:/Program Files/Git/usr/bin/sshd.exe")
+    if not os.environ.get("CI") or not server.exists():
+        print("skipped remote folders: no ssh server to try with", flush=True)
+        return
+    keys, folder = BASE / "ssh", BASE / "far"
+    keys.mkdir()
+    folder.mkdir()
+    (folder / "notes.txt").write_text("first\n", encoding="utf-8", newline="\n")
+    unix = lambda path: subprocess.run([str(server.with_name("cygpath.exe")), "-u", str(path)], capture_output=True, text=True).stdout.strip() if WINDOWS else str(path)
+    make = str(server.with_name("ssh-keygen.exe")) if WINDOWS else "ssh-keygen"
+    for name in ("host", "me"):
+        run(make, "-q", "-t", "ed25519", "-N", "", "-f", unix(keys / name))
+    (keys / "sshd.conf").write_text(
+        f"Port 2222\nListenAddress 127.0.0.1\nHostKey {unix(keys / 'host')}\nAuthorizedKeysFile {unix(keys / 'me.pub')}\nPidFile none\nStrictModes no\nUsePAM no\n",
+        encoding="utf-8",
+    )
+    own = Path.home() / ".ssh"
+    own.mkdir(mode=0o700, exist_ok=True)
+    with open(own / "config", "a", encoding="utf-8") as config:
+        config.write(f"\nHost far\n  HostName 127.0.0.1\n  Port 2222\n  IdentityFile {(keys / 'me').as_posix()}\n  StrictHostKeyChecking accept-new\n")
+    daemon = subprocess.Popen([str(server), "-D", "-e", "-f", unix(keys / "sshd.conf")], stderr=open(SHOTS / "sshd.txt", "w"))
+    time.sleep(3)
+    tried = subprocess.run(["ssh", "-o", "BatchMode=yes", "far", "echo ready"], capture_output=True, text=True, timeout=60)
+    print("ssh answers:", tried.stdout.strip(), tried.stderr.strip()[:500], flush=True)
+    start(WORK)
+    command("open a folder over ssh")
+    write("another computer")
+    press("Enter", wait=1.5)
+    write(f"far:{unix(folder)}")
+    press("Enter", wait=15)
+    shot("remote-1-open")
+    press("Enter", wait=3)
+    open_file("notes.txt")
+    write("mine ")
+    press("s", control=True, wait=8)
+    shot("remote-2-saved")
+    text = (folder / "notes.txt").read_text(encoding="utf-8")
+    check("remote: a saved file reaches the other computer", text.startswith("mine "))
+    is_open("after the remote folder")
+    stop()
+    daemon.terminate()
+
+
 def main():
     prepare()
     start(WORK)
@@ -327,7 +483,10 @@ def main():
     is_open("after everything else")
     stop()
     references()
+    routes()
     pulls()
+    tickets()
+    remote()
     print(f"{len(failures)} failed")
     sys.exit(bool(failures))
 

@@ -101,6 +101,7 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    icon_color: Option<Color>,
     end_icon: Option<IconName>,
     key_hint: Option<SharedString>,
     tooltip: Option<SharedString>,
@@ -121,6 +122,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: None,
+            icon_color: None,
             end_icon: None,
             key_hint: None,
             tooltip: None,
@@ -138,6 +140,11 @@ impl Button {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = Some(color);
         self
     }
 
@@ -259,7 +266,8 @@ impl RenderOnce for Button {
             })
             .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .when_some(self.icon, |this, icon| {
-                this.child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+                let color = self.icon_color.unwrap_or(icon_color);
+                this.child(Icon::new(icon).size(IconSize::Small).color(color))
             })
             .child(div().whitespace_nowrap().map(|this| {
                 if self.spread {

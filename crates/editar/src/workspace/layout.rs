@@ -23,7 +23,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn show_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.bottom && self.dock == Dock::Tests {
             return self.hide_terminal(window, cx);
         }
@@ -110,6 +110,14 @@ impl Workspace {
                 view.visible = false
             }
         });
+        let tickets = on(Panel::Tickets);
+        self.tickets.update(cx, |view, cx| {
+            if tickets {
+                view.show(cx)
+            } else {
+                view.visible = false
+            }
+        });
         self.docker.update(cx, |view, cx| {
             if docker {
                 view.show(cx)
@@ -124,7 +132,7 @@ impl Workspace {
             return;
         }
         match self.items.get(self.active) {
-            Some(item) if !self.agent.read(cx).zoomed => window.focus(&item.focus(cx)),
+            Some(item) if !self.talker().read(cx).zoomed => window.focus(&item.focus(cx)),
             _ => window.focus(&self.focus),
         }
     }
@@ -137,6 +145,7 @@ impl Workspace {
             Panel::Api => self.api_panel.focus_handle(cx),
             Panel::Compare => self.compare.focus_handle(cx),
             Panel::Pulls => self.pulls.focus_handle(cx),
+            Panel::Tickets => self.tickets.focus_handle(cx),
             Panel::Docker => self.docker.focus_handle(cx),
         }
     }
@@ -190,10 +199,10 @@ impl Workspace {
         }
         self.right = !self.right;
         if self.right {
-            window.focus(&self.agent.focus_handle(cx));
-            self.agent.update(cx, |agent, cx| agent.opened(cx));
+            window.focus(&self.talker().focus_handle(cx));
+            self.talker().update(cx, |agent, cx| agent.opened(cx));
         } else {
-            self.agent.update(cx, |agent, _| agent.zoomed = false);
+            self.talker().update(cx, |agent, _| agent.zoomed = false);
             self.refocus(window, cx);
         }
         let open = self.right;
@@ -210,7 +219,7 @@ impl Workspace {
         self.bottom = false;
         self.panel = Panel::Explorer;
         self.sync_panels(cx);
-        self.agent.update(cx, |agent, _| agent.zoomed = false);
+        self.talker().update(cx, |agent, _| agent.zoomed = false);
         self.refocus(window, cx);
         cx.notify();
     }

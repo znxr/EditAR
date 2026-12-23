@@ -1,5 +1,8 @@
+pub mod icons;
+pub mod icons_view;
 pub mod keymap;
 pub mod keymaps;
+pub mod languages;
 pub mod schema;
 pub mod themes;
 pub mod view;
@@ -9,6 +12,7 @@ use std::{
     cell::Cell,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::Ordering::Relaxed,
 };
 
 use gpui::{App, Global, px};
@@ -182,6 +186,7 @@ pub fn defaults() -> Value {
         "graph_widths": {},
         "sticky_scroll": true,
         "inlay_hints": true,
+        "ai_completion": "Off",
         "inline_values": true,
         "semantic_colors": true,
         "sticky_lines": 5,
@@ -203,6 +208,8 @@ pub fn defaults() -> Value {
         "active_line": true,
         "match_brackets": true,
         "smooth_scroll": true,
+        "high_contrast": false,
+        "reduce_motion": false,
         "autocomplete": true,
         "hover_info": true,
         "indent": "4 spaces",
@@ -217,6 +224,7 @@ pub fn defaults() -> Value {
         "custom_commands": [],
         "restore_tabs": true,
         "updates": true,
+        "crash_reports": true,
         "open_project": "This window",
         "explorer_reveal": true,
         "status_bar": true,
@@ -259,9 +267,16 @@ pub fn defaults() -> Value {
         "agent_share_file": true,
         "agent_thoughts": false,
         "agent_notify": true,
+        "agent_tests": true,
         "agent_summary": true,
         "agent_defaults": {},
         "agents": {},
+        "mcp": {},
+        "tickets": [],
+        "own_languages": {},
+        "icon_pack": "",
+        "own_icons": {},
+        "work_summary": { "days": [], "time": "09:00", "period": 0, "agent": false },
         "servers": {},
         "keymap": [],
         "keymap_base": "EditAR",
@@ -547,6 +562,8 @@ fn apply(cx: &mut App) {
     let (ui, code) = (font_size("ui_font_size", cx), font_size("font_size", cx));
     let size = |size: f64| px((size + zoom(cx) as f64) as f32);
     let (ui, code) = (size(ui), size(code));
+    theme::HIGH_CONTRAST.store(value["high_contrast"] == true, Relaxed);
+    theme::CALM.store(value["reduce_motion"] == true, Relaxed);
     theme::set_theme(value["theme"].as_str().unwrap_or(theme::DEFAULT_THEME), cx);
     if let Some(accent) = Accent::ALL
         .into_iter()
@@ -601,6 +618,11 @@ fn apply(cx: &mut App) {
     theme::set_others(&own, cx);
     let settings = cx.global::<Settings>();
     cx.global::<theme::Themes>().show(settings.shown.get());
+    icons::load(
+        value["icon_pack"].as_str().unwrap_or_default(),
+        &value["own_icons"],
+    );
+    crate::editor::syntax::learn(&value["own_languages"]);
     crate::editor::syntax::associate(&value["associations"]);
     cx.refresh_windows();
 }

@@ -13,10 +13,12 @@ pub enum SpanKind {
     Bold,
     Italic,
     Code,
+    Link,
 }
 
 pub struct Inline {
     pub text: SharedString,
+    links: Vec<(Range<usize>, String)>,
     pub spans: Vec<(Range<usize>, SpanKind)>,
 }
 
@@ -223,7 +225,28 @@ fn flush(paragraph: &mut Vec<&str>, blocks: &mut Vec<Block>) {
     paragraph.clear();
 }
 
+fn link(rest: &str) -> Option<(&str, &str, usize)> {
+    if rest.starts_with("https://") || rest.starts_with("http://") {
+        let end = rest.find(|ch: char| ch.is_whitespace() || "<>\"`|".contains(ch));
+        let mut url = &rest[..end.unwrap_or(rest.len())];
+        while let Some(last) = url.chars().last().filter(|last| {
+            ".,:;!?'*_]".contains(*last)
+                || *last == ')' && url.matches(')').count() > url.matches('(').count()
+        }) {
+            url = &url[..url.len() - last.len_utf8()];
+        }
+        return (url.len() > "https://".len()).then_some((url, url, url.len()));
+    }
+    let (label, after) = rest.strip_prefix('[')?.split_once("](")?;
+    let (url, _) = after.split_once(')')?;
+    let plain = !label.is_empty() && !label.contains(['[', ']', '`']);
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    let size = label.len() + url.len() + 4;
+    (plain && web && !url.contains(char::is_whitespace)).then_some((label, url, size))
+}
+
 fn inline(source: &str) -> Inline {
+    let mut links = Vec::new();
     let mut text = String::with_capacity(source.len());
     let mut spans = Vec::new();
     let mut bold: Option<usize> = None;
@@ -236,6 +259,16 @@ fn inline(source: &str) -> Inline {
         {
             text.push_str(&rest[1..2]);
             rest = &rest[2..];
+            continue;
+        }
+        if code.is_none()
+            && let Some((label, url, size)) = link(rest)
+        {
+            let range = text.len()..text.len() + label.len();
+            text.push_str(label);
+            spans.push((range.clone(), SpanKind::Link));
+            links.push((range, url.to_string()));
+            rest = &rest[size..];
             continue;
         }
         let under = rest.starts_with("__")
@@ -286,6 +319,7 @@ fn inline(source: &str) -> Inline {
     spans.retain(|(range, _)| !range.is_empty());
     spans.sort_by_key(|(range, _)| range.start);
     Inline {
+        links,
         text: text.into(),
         spans,
     }
@@ -309,6 +343,14 @@ fn styled(inline: &Inline, line: f32, weave: &mut Weave, cx: &App) -> Div {
                 font_style: Some(gpui::FontStyle::Italic),
                 ..Default::default()
             },
+            SpanKind::Link => HighlightStyle {
+                color: Some(colors.text_accent),
+                underline: Some(gpui::UnderlineStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
             SpanKind::Code => HighlightStyle {
                 background_color: Some(colors.code_block),
                 color: Some(colors.text_accent),
@@ -318,7 +360,31 @@ fn styled(inline: &Inline, line: f32, weave: &mut Weave, cx: &App) -> Div {
         highlights.push((range.clone(), style));
         cursor = range.end;
     }
-    weave.text(inline.text.as_ref(), highlights, line, false, cx)
+    let (page, key) = (weave.page.clone(), (weave.entry, weave.next));
+    let links = inline.links.clone();
+    let text = weave.text(inline.text.as_ref(), highlights, line, false, cx);
+    if links.is_empty() {
+        return text;
+    }
+    text.child(
+        div()
+            .id(("links", (key.0 << 20) + key.1))
+            .absolute()
+            .size_full()
+            .on_click(move |event, _, cx| {
+                let at = event.position();
+                let still = !matches!(event, gpui::ClickEvent::Mouse(click) if {
+                    let from = click.down.position;
+                    f32::from((from.x - at.x).abs() + (from.y - at.y).abs()) > 4.
+                });
+                let Some(((_, ix), true)) = page.spot(at).filter(|_| still) else {
+                    return;
+                };
+                if let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&ix)) {
+                    crate::os::browse(url, cx);
+                }
+            }),
+    )
 }
 
 fn render_blocks(id: &str, blocks: &[Block], weave: &mut Weave, cx: &App) -> Div {
@@ -732,6 +798,29 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["one two", "three", "four five", "six"]);
+    }
+
+    #[test]
+    fn finds_links() {
+        let found =
+            inline("See **a** [the rules](https://a.b/c), `https://no` or (https://d.e/f_(g)).");
+        assert_eq!(
+            found.text,
+            "See a the rules, https://no or (https://d.e/f_(g))."
+        );
+        let urls: Vec<_> = found
+            .links
+            .iter()
+            .map(|(range, url)| (&found.text[range.clone()], url.as_str()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("the rules", "https://a.b/c"),
+                ("https://d.e/f_(g)", "https://d.e/f_(g)")
+            ]
+        );
+        assert!(inline("[x](file:///etc) a[0](b)").links.is_empty());
     }
 
     #[test]

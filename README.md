@@ -9,17 +9,20 @@
 </p>
 
 <p align="center">
+  <a href="https://editar.znxr.dev">Website</a> ·
   <a href="https://github.com/znxr/EditAR/releases/latest">Download</a> ·
   <a href="#keyboard">Keyboard</a> ·
   <a href="#agents">Agents</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![EditAR with a project open](docs/images/editor.png)
+<p align="center">
+  <a href="https://editar.znxr.dev/media/demo-en.mp4"><img src="docs/images/demo.webp" alt="A one minute tour of EditAR. Click to watch the video"></a>
+</p>
 
 EditAR is written in Rust on [GPUI](https://gpui.rs), the GPU-drawn UI framework behind
-the Zed editor. It opens at once and keeps up with a 144 Hz screen while you scroll,
-type and move panels.
+the Zed editor. It opens at once and draws as fast as your screen can show it while you
+scroll, type and move panels.
 
 ## Download
 
@@ -53,26 +56,36 @@ so SmartScreen may warn you: click **More info**, then **Run anyway**.
 ## What it does
 
 **Edit.** Highlighting for more than 40 languages, several cursors, folding, minimap,
-sticky scroll, snippets of the language server, and an optional Vim mode. Unsaved changes
-survive a crash, and every file keeps its local history.
+sticky scroll, snippets of the language server, completion with GitHub Copilot, and an
+optional Vim mode. Unsaved changes survive a crash, and every file keeps its local history.
 
 **Understand.** Language servers, formatters and linters install with one click and start
 when they are needed. Go to definitions, references, implementations and symbols, rename
-across the project, and fix problems from the list.
+across the project, and fix problems from the list. Follow a route of your API to the code and
+the tables it uses.
+
+**Run, test and debug.** Run tests from the editor and see what failed and why. Stop on a line
+and see every value next to the code.
 
 **Git.** Stage a file or a single change, commit, switch branches, stash, and browse a graph
 of the whole history. Blame, file history and comparison with any branch are one shortcut
-away.
+away. Create and review GitHub pull requests, and read why a check failed.
+
+**Tickets.** GitHub Issues, Jira and Trello in one panel, by sprint, status or person, with
+filters. Create a ticket, start its branch, see its pull requests, change who does it, and
+comment with mentions.
 
 **Work with several projects.** One window holds as many projects as you want, each with its
-own Git, servers, search and API requests.
+own Git, servers, search and API requests. Folders on another computer open over SSH, and
+folders in a running container too.
 
 **Everything around the code.** Terminal with tabs and splits, API client, Docker containers,
 Markdown preview with math and diagrams, image viewer, forms for `.env`, JSON, YAML and TOML
 files, and a toolbox of converters.
 
-**Yours.** Themes, accent colors, density, glass (Linux and macOS) and a layout you can move around. Settings,
-themes and shortcuts come over from VS Code, Zed and JetBrains.
+**Yours.** Themes, accent colors, high contrast, density, glass (Linux and macOS), more than 150
+file icon packs or your own pictures, and a layout you can move around. Settings, themes and
+shortcuts come over from VS Code, Zed and JetBrains.
 
 ## Agents
 
@@ -80,6 +93,10 @@ The side panel talks to Claude Code, Codex, Gemini CLI, OpenCode, or any agent t
 [Agent Client Protocol](https://agentclientprotocol.com). It uses the account you already have
 in each one. Agents can read what is on your screen, open files, run commands in a terminal you
 can see and use the API client, and they ask before they do something you have not allowed.
+
+Several tasks can run at once, each on its own copy of the project, and you choose which result
+to bring back. After an agent changes code, the tests that use that code run and you see the
+result. It can also use the debugger, and any MCP server you connect in Settings.
 
 When a change of yours breaks other files, EditAR notices and offers to fix them while you keep
 going. You can review it, undo it or turn it off.
@@ -117,8 +134,9 @@ git config --global core.editor "editar --wait"
 | Windows | `%APPDATA%\EditAR` | `%LOCALAPPDATA%\EditAR` |
 
 EditAR has no telemetry and no account. It goes online to look for updates, to download the
-servers and agents you install, to show the GitHub pictures of commit authors (Settings › Git
-turns them off), and for what you ask it to do.
+servers, agents and icons you install, to show the GitHub pictures of commit authors (Settings ›
+Git turns them off), and for what you ask it to do. Completion with Copilot and tickets are off
+until you turn them on, and the keys of Jira and Trello stay in the keychain of your system.
 
 ## Build from source
 
@@ -143,3 +161,4 @@ and `packaging/windows/editar.iss`, and released by `.github/workflows/release.y
 ## License
 
 [MIT](LICENSE). Geist and Geist Mono are under the OFL 1.1, and the icons are from Lucide (ISC).
+The GitHub, Jira and Trello marks are from Simple Icons and belong to their owners.

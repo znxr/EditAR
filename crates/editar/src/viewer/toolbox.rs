@@ -241,7 +241,7 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
-fn date(time: i64) -> String {
+pub fn date(time: i64) -> String {
     let days = time.div_euclid(86_400);
     let rest = time.rem_euclid(86_400);
     let z = days + 719_468;

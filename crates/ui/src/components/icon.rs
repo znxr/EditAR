@@ -1,18 +1,42 @@
-use gpui::{App, IntoElement, Rems, RenderOnce, Styled, Window, svg};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, LazyLock, Mutex, RwLock},
+};
+
+use gpui::{App, IntoElement, ParentElement, Rems, RenderOnce, Styled, Window, div, img, svg};
 
 use crate::{Color, rems_from_px};
+
+static OWN: RwLock<Vec<Arc<Path>>> = RwLock::new(Vec::new());
+static KNOWN: LazyLock<Mutex<HashMap<Arc<Path>, u16>>> = LazyLock::new(Mutex::default);
+
+pub fn own_icon(path: impl AsRef<Path>) -> Option<IconName> {
+    let mut known = KNOWN.lock().ok()?;
+    if let Some(ix) = known.get(path.as_ref()) {
+        return Some(IconName::Own(*ix));
+    }
+    let mut own = OWN.write().ok()?;
+    let ix = u16::try_from(own.len()).ok()?;
+    let path: Arc<Path> = path.as_ref().into();
+    own.push(path.clone());
+    known.insert(path, ix);
+    Some(IconName::Own(ix))
+}
 
 macro_rules! icons {
     ($($variant:ident => $file:literal),* $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum IconName {
-            $($variant),*
+            $($variant),*,
+            Own(u16),
         }
 
         impl IconName {
             pub const fn path(self) -> &'static str {
                 match self {
-                    $(Self::$variant => concat!("icons/", $file, ".svg")),*
+                    $(Self::$variant => concat!("icons/", $file, ".svg"),)*
+                    Self::Own(_) => "icons/file_code.svg",
                 }
             }
         }
@@ -81,6 +105,9 @@ icons! {
     HelpCircle => "help_circle",
     History => "history",
     Info => "info",
+    Github => "github",
+    Jira => "jira",
+    Trello => "trello",
     Keyboard => "keyboard",
     Key => "key",
     Layers => "layers",
@@ -137,6 +164,7 @@ icons! {
     Table => "table",
     Tag => "tag",
     Terminal => "terminal",
+    Ticket => "ticket",
     Trash => "trash",
     Undo => "undo",
     Type => "type",
@@ -201,10 +229,23 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let IconName::Own(ix) = self.name {
+            let path = OWN
+                .read()
+                .ok()
+                .and_then(|own| own.get(ix as usize).cloned());
+            let size = self.size.px();
+            return div()
+                .size(size)
+                .flex_none()
+                .children(path.map(|path| img(path).size(size)))
+                .into_any_element();
+        }
         svg()
             .path(self.name.path())
             .size(self.size.px())
             .flex_none()
             .text_color(self.color.hsla(cx))
+            .into_any_element()
     }
 }

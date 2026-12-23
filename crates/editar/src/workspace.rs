@@ -51,8 +51,11 @@ use crate::{
     language::store::StoreView,
     onboarding::{Onboarding, TourEvent},
     palette::{Item as Entry, Origin, Palette, Places, Source},
+    remote,
+    report::{self, ReportView},
     search::{self, Search},
     settings,
+    settings::icons_view::IconsView,
     settings::schema,
     settings::themes::ThemesView,
     settings::view::{Section, SettingsView},
@@ -60,6 +63,11 @@ use crate::{
     terminal::Profile,
     terminal::panel::{NewTerminal, PanelEvent, SplitDown, SplitRight, TerminalPanel},
     tests::{self, Scope, TestEvent, Tests},
+    tickets::{
+        new::{Made, NewTicket},
+        panel::TicketsPanel,
+        view::TicketView,
+    },
     viewer::figures,
     viewer::forms,
     viewer::image_view::{self, ImageView},
@@ -73,6 +81,7 @@ pub mod bridge;
 mod center;
 mod chrome;
 mod closing;
+pub mod crew;
 pub mod folders;
 pub mod history;
 mod layout;
@@ -121,6 +130,8 @@ gpui::actions!(
         PreviousTab,
         ToggleSidebar,
         ToggleAgent,
+        StartParallel,
+        NextTask,
         ZoomAgent,
         ShowExplorer,
         ShowSearch,
@@ -154,9 +165,13 @@ gpui::actions!(
         ToggleTerminal,
         ShowCompare,
         ShowPulls,
+        ShowTickets,
+        CreateTicket,
         ShowDocker,
         OpenToolbox,
+        OpenReport,
         OpenThemes,
+        OpenIcons,
         OpenStore,
         ToggleMinimap,
         FindTodos,
@@ -236,13 +251,17 @@ enum Item {
     Editor(Entity<Editor>),
     Diff(Entity<DiffView>),
     Pull(Entity<PullView>),
+    Ticket(Entity<TicketView>),
+    NewTicket(Entity<NewTicket>),
     Graph(Entity<GitGraph>),
     Settings(Entity<SettingsView>),
     Log(Entity<LogView>),
     Api(Entity<RequestView>),
     Image(Entity<ImageView>),
     Toolbox(Entity<ToolboxView>),
+    Report(Entity<ReportView>),
     Themes(Entity<ThemesView>),
+    Icons(Entity<IconsView>),
     Store(Entity<StoreView>),
     Import(Entity<ImportView>),
 }
@@ -253,13 +272,17 @@ impl Item {
             Self::Editor(view) => view.focus_handle(cx),
             Self::Diff(view) => view.focus_handle(cx),
             Self::Pull(view) => view.focus_handle(cx),
+            Self::Ticket(view) => view.focus_handle(cx),
+            Self::NewTicket(view) => view.focus_handle(cx),
             Self::Graph(view) => view.focus_handle(cx),
             Self::Settings(view) => view.focus_handle(cx),
             Self::Log(view) => view.focus_handle(cx),
             Self::Api(view) => view.focus_handle(cx),
             Self::Image(view) => view.focus_handle(cx),
             Self::Toolbox(view) => view.focus_handle(cx),
+            Self::Report(view) => view.focus_handle(cx),
             Self::Themes(view) => view.focus_handle(cx),
+            Self::Icons(view) => view.focus_handle(cx),
             Self::Store(view) => view.focus_handle(cx),
             Self::Import(view) => view.focus_handle(cx),
         }
@@ -318,6 +341,12 @@ impl Item {
                 IconName::GitPullRequest,
                 Color::Success,
             ),
+            Self::Ticket(view) => {
+                let view = view.read(cx);
+                let source = view.ticket.source;
+                (view.title(), source.icon(), source.color())
+            }
+            Self::NewTicket(_) => ("New ticket".into(), IconName::Ticket, Color::Accent),
             Self::Graph(view) => match &view.read(cx).file {
                 Some(file) => {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -331,7 +360,9 @@ impl Item {
             },
             Self::Settings(_) => ("Settings".into(), IconName::Settings, Color::Muted),
             Self::Toolbox(_) => ("Toolbox".into(), IconName::Wrench, Color::Accent),
+            Self::Report(_) => ("Work summary".into(), IconName::Calendar, Color::Accent),
             Self::Themes(_) => ("Themes".into(), IconName::Palette, Color::Accent),
+            Self::Icons(_) => ("Icons".into(), IconName::Palette, Color::Accent),
             Self::Store(_) => ("Language servers".into(), IconName::Zap, Color::Accent),
             Self::Import(_) => ("Import".into(), IconName::Download, Color::Accent),
         }
@@ -345,17 +376,19 @@ enum Panel {
     Git,
     Compare,
     Pulls,
+    Tickets,
     Api,
     Docker,
 }
 
 impl Panel {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Explorer, "Explorer"),
         (Self::Search, "Search"),
         (Self::Git, "Git"),
         (Self::Compare, "Compare"),
         (Self::Pulls, "Pulls"),
+        (Self::Tickets, "Tickets"),
         (Self::Api, "Api"),
         (Self::Docker, "Docker"),
     ];
@@ -387,6 +420,7 @@ pub struct Workspace {
     agent: Entity<AgentPanel>,
     compare: Entity<ComparePanel>,
     pulls: Entity<PullsPanel>,
+    tickets: Entity<TicketsPanel>,
     docker: Entity<DockerPanel>,
     terminals: Entity<TerminalPanel>,
     bottom: bool,
@@ -394,7 +428,7 @@ pub struct Workspace {
     pilot: pilot::Pilot,
     problems: Entity<ProblemsPanel>,
     pub debugger: Entity<Debugger>,
-    tests: Entity<Tests>,
+    pub tests: Entity<Tests>,
     dock: Dock,
     pressed: Option<gpui::Keystroke>,
     tour: Option<Entity<Onboarding>>,
@@ -416,6 +450,8 @@ pub struct Workspace {
     left_width: Pixels,
     right_width: Pixels,
     modal: Option<Modal>,
+    crew: Vec<crew::Mate>,
+    mate: Option<usize>,
     visited: (Vec<(PathBuf, Target)>, usize),
     runs: (Option<PathBuf>, Rc<Vec<actions::FileAction>>),
     project_runs: Rc<Vec<(PathBuf, Vec<actions::FileAction>)>>,
@@ -472,18 +508,19 @@ impl Workspace {
         let home: Arc<Path> = crate::os::home().into();
         let weak = cx.weak_entity();
         let terminals = cx.new(|cx| TerminalPanel::new(weak.clone(), home.to_path_buf(), cx));
-        let agent = cx.new(|cx| AgentPanel::new(weak, home, cx));
+        let tests = cx.new(Tests::new);
+        let agent = cx.new(|cx| AgentPanel::new(weak, tests.clone(), home, cx));
         agent.update(cx, |agent, _| {
             agent.window = window.window_handle().downcast()
         });
         let compare = cx.new(|cx| ComparePanel::new(git.clone(), cx));
         let pulls = cx.new(|cx| PullsPanel::new(git.clone(), cx));
+        let tickets = cx.new(|cx| TicketsPanel::new(git.clone(), cx));
         agent.update(cx, |agent, cx| {
             agent.set_place(git.clone(), pulls.clone(), cx)
         });
         let docker = cx.new(DockerPanel::new);
         let debugger = cx.new(Debugger::new);
-        let tests = cx.new(Tests::new);
         let panel = settings::text("sidebar_panel", cx);
         let panel = Panel::ALL
             .iter()
@@ -571,7 +608,7 @@ impl Workspace {
                 this.right_width = width("agent_width", cx);
                 if this.right && !settings::flag("ai", cx) {
                     this.right = false;
-                    this.agent.update(cx, |agent, _| agent.zoomed = false);
+                    this.talker().update(cx, |agent, _| agent.zoomed = false);
                 }
                 cx.notify();
             }),
@@ -609,6 +646,7 @@ impl Workspace {
             right: settings::flag("agent_open", cx) && settings::flag("ai", cx),
             compare,
             pulls,
+            tickets,
             docker,
             terminals,
             bottom: false,
@@ -627,6 +665,8 @@ impl Workspace {
             left_width: width("sidebar_width", cx),
             right_width: width("agent_width", cx),
             modal: None,
+            crew: Vec::new(),
+            mate: None,
             visited: Default::default(),
             toasts: Vec::new(),
             next_toast: 0,
@@ -644,6 +684,7 @@ impl Workspace {
             subscriptions: HashMap::new(),
             _subscriptions: subscriptions,
         };
+        this.watch_summary(window, cx);
         if let Some(root) = root {
             this.open_root(root, window, cx);
             if settings::flag("terminal_open", cx) {
@@ -666,6 +707,7 @@ impl Workspace {
         self.mount(root.to_path_buf(), window, cx);
         self.agent
             .update(cx, |agent, cx| agent.set_root(root.clone(), cx));
+        self.find_crew(root.to_path_buf(), window, cx);
         self.compare_from = None;
         let path = root.to_string_lossy().into_owned();
         let session = settings::state()["sessions"][&path].clone();
@@ -709,6 +751,7 @@ impl Workspace {
         if paths.is_empty() {
             return;
         }
+        remote::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
         let structural = events.iter().any(|event| {
             let moved = event.kind.is_create()
                 || event.kind.is_remove()
@@ -1103,6 +1146,32 @@ impl Workspace {
         Some(actions::for_file(&path, root, cx))
     }
 
+    pub fn has_project(&self) -> bool {
+        !self.folders.is_empty()
+    }
+
+    pub fn open_report(&mut self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = self.items.iter();
+        if let Some(ix) = items.position(|item| matches!(item, Item::Report(_))) {
+            if !fresh {
+                return self.activate(ix, window, cx);
+            }
+            self.remove(ix, window, cx);
+        }
+        let projects = self.folders.iter().zip(self.labels());
+        let projects = projects
+            .map(|(folder, name)| report::Project {
+                name,
+                root: folder.root.to_path_buf(),
+                web: folder.git.read(cx).web.clone(),
+            })
+            .collect();
+        let git = self.git.clone();
+        let view = cx.new(|cx| ReportView::new(projects, git, cx));
+        self.add(Item::Report(view.clone()), window, cx);
+        view.update(cx, |view, cx| view.make(cx));
+    }
+
     pub fn open_toolbox(
         &mut self,
         tool: Option<toolbox::Tool>,
@@ -1144,6 +1213,20 @@ impl Workspace {
             }
         }
         if let (Some(Item::Themes(view)), true) = (self.items.get(self.active), catalog) {
+            view.clone().update(cx, |view, cx| view.browse(cx));
+        }
+    }
+
+    pub fn open_icons(&mut self, catalog: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let known = |item: &Item| matches!(item, Item::Icons(_));
+        match self.items.iter().position(known) {
+            Some(ix) => self.activate(ix, window, cx),
+            None => {
+                let view = cx.new(IconsView::new);
+                self.add(Item::Icons(view), window, cx);
+            }
+        }
+        if let (Some(Item::Icons(view)), true) = (self.items.get(self.active), catalog) {
             view.clone().update(cx, |view, cx| view.browse(cx));
         }
     }
@@ -1256,6 +1339,7 @@ impl Workspace {
         if !self.right {
             self.toggle_agent(window, cx);
         }
+        self.mate = None;
         self.agent
             .update(cx, |agent, cx| agent.draft(text, window, cx));
     }
@@ -1387,6 +1471,7 @@ impl Workspace {
                 if !self.right {
                     self.toggle_agent(window, cx);
                 }
+                self.mate = None;
                 self.agent
                     .update(cx, |agent, cx| agent.ask(text.clone(), cx));
             }
@@ -1603,6 +1688,52 @@ impl Workspace {
             Some(ix) => self.activate(ix, window, cx),
             None => self.add(Item::Pull(view), window, cx),
         }
+    }
+
+    pub fn open_ticket(
+        &mut self,
+        view: Entity<TicketView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = view.read(cx).ticket.url.clone();
+        let mut items = self.items.iter();
+        match items
+            .position(|item| matches!(item, Item::Ticket(open) if open.read(cx).ticket.url == id))
+        {
+            Some(ix) => self.activate(ix, window, cx),
+            None => self.add(Item::Ticket(view), window, cx),
+        }
+    }
+
+    pub fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = self.items.iter();
+        if let Some(ix) = items.position(|item| matches!(item, Item::NewTicket(_))) {
+            return self.activate(ix, window, cx);
+        }
+        let sources = self.tickets.read(cx).sources(cx);
+        if sources.is_empty() {
+            return self.show_panel(Panel::Tickets, window, cx);
+        }
+        let git = self.git.clone();
+        let view = cx.new(|cx| NewTicket::new(git, sources, cx));
+        cx.subscribe_in(&view, window, |this, view, made: &Made, window, cx| {
+            let mut items = this.items.iter();
+            let open = items.position(|item| matches!(item, Item::NewTicket(one) if one == view));
+            if let Some(ix) = open {
+                this.remove(ix, window, cx);
+            }
+            if let Some(issue) = &made.1 {
+                let text = format!("Created, but it could not be assigned to you: {issue}");
+                this.toast(text, true, cx);
+            }
+            this.tickets.update(cx, |tickets, cx| {
+                tickets.open(made.0.clone(), window, cx);
+                tickets.refresh(cx);
+            });
+        })
+        .detach();
+        self.add(Item::NewTicket(view), window, cx);
     }
 
     pub fn show_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1909,6 +2040,18 @@ impl Workspace {
                 move |this, window, cx| this.open_toolbox(Some(tool), window, cx),
             )
         }));
+        out.push(Entry::new(
+            IconName::Server,
+            "Open a folder over SSH or in a container…",
+            "The programs run there",
+            |this, window, cx| this.pick_remote(window, cx),
+        ));
+        out.push(Entry::new(
+            IconName::Link,
+            "Follow a route to the database…",
+            "Which code and tables a request uses",
+            |this, window, cx| this.trace_route(None, window, cx),
+        ));
         out.extend(cryo::entries());
         if let Some(root) = self.root.clone().filter(|_| docker::enabled(cx)) {
             let has = docker::dev_container(&root).is_some();
@@ -2066,6 +2209,8 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Reveal file in explorer", FolderOpen, RevealActive;
         "Toggle sidebar", PanelLeft, ToggleSidebar;
         "Toggle agent", Sparkles, ToggleAgent;
+        "Start a parallel task with the agent", GitBranch, StartParallel;
+        "Next agent task", GitBranch, NextTask;
         "Layout: Move sidebar to the other side", ArrowLeftRight, MoveSidebar;
         "Layout: Move agent to the other side", ArrowLeftRight, MoveAgent;
         "Layout: Toggle activity bar", Columns, ToggleActivityBar;
@@ -2095,9 +2240,13 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Terminal: Split down", PanelBottom, SplitDown;
         "Git: Compare with a branch", GitCompare, ShowCompare;
         "Git: Pull requests", GitPullRequest, ShowPulls;
+        "Tickets: GitHub Issues, Jira and Trello", Ticket, ShowTickets;
+        "Tickets: New", Plus, CreateTicket;
         "Docker: Show containers", Layers, ShowDocker;
         "Toolbox", Wrench, OpenToolbox;
+        "Work summary: daily, weekly or your own", Calendar, OpenReport;
         "Themes: Browse, create and import", Palette, OpenThemes;
+        "File icons: Browse, import and change", Palette, OpenIcons;
         "Language servers: Install more", Zap, OpenStore;
         "Toggle minimap", PanelRight, ToggleMinimap;
         "Git: Remotes, author and configuration", GitBranch, OpenGitSettings;
@@ -2122,6 +2271,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "New window", ExternalLink, NewWindow;
         "Toggle full screen", Maximize, ToggleFullScreen;
         "Copy path of this file", Copy, CopyPath;
+        "Suggest code here with AI", Sparkles, editor::SuggestCode;
         "Expand selection", Maximize2, editor::ExpandSelection;
         "Shrink selection", Minimize2, editor::ShrinkSelection;
         "Join lines", CornerDownLeft, editor::JoinLines;
@@ -2188,7 +2338,7 @@ impl Render for Workspace {
             return window_frame(shell, window);
         }
         let calm = self.calm.is_some();
-        let zoomed = self.right && self.agent.read(cx).zoomed;
+        let zoomed = self.right && self.talker().read(cx).zoomed;
         let cached = || StyleRefinement::default().size_full();
         let left = self.left.then(|| {
             let view: gpui::AnyView = match self.panel {
@@ -2198,6 +2348,7 @@ impl Render for Workspace {
                 Panel::Api => self.api_panel.clone().into(),
                 Panel::Compare => self.compare.clone().into(),
                 Panel::Pulls => self.pulls.clone().into(),
+                Panel::Tickets => self.tickets.clone().into(),
                 Panel::Docker => self.docker.clone().into(),
             };
             let choice = self.render_folder_choice(cx);
@@ -2217,8 +2368,8 @@ impl Render for Workspace {
                 )
         });
         let right = self.right.then(|| {
-            let view = gpui::AnyView::from(self.agent.clone()).cached(cached());
-            div()
+            let view = gpui::AnyView::from(self.talker()).cached(cached());
+            v_flex()
                 .map(|this| {
                     if zoomed {
                         this.flex_1().min_w_0()
@@ -2229,7 +2380,8 @@ impl Render for Workspace {
                 .h_full()
                 .overflow_hidden()
                 .bg(colors.surface)
-                .child(view)
+                .children(self.render_crew(cx))
+                .child(div().flex_1().min_h_0().w_full().child(view))
         });
         let body = h_flex()
             .flex_1()
@@ -2355,7 +2507,7 @@ impl Render for Workspace {
             SplitEditorDown => |this, window, cx| this.split(true, window, cx),
             NextGroup => |this, window, cx| this.step_pane(1, window, cx),
             PreviousGroup => |this, window, cx| this.step_pane(this.panes.others.len(), window, cx),
-            MoveToNextGroup => |this, window, cx| this.send_to_pane(false, window, cx),
+            MoveToNextGroup => |this, window, cx| this.send_to_pane(false, None, window, cx),
             JoinGroups => |this, window, cx| this.join_panes(window, cx),
             CloseOthers => |this, window, cx| this.close_many(Some(this.active), window, cx),
             CloseAll => |this, window, cx| this.close_many(None, window, cx),
@@ -2368,14 +2520,16 @@ impl Render for Workspace {
             ToggleSidebar => |this, window, cx| if this.left { this.hide_panel(window, cx) } else { this.reveal_panel(this.panel, window, cx) },
             ZoomAgent => |this, window, cx| {
                 if !this.right { this.toggle_agent(window, cx) }
-                this.agent.update(cx, |agent, cx| { agent.zoomed = !agent.zoomed; agent.look_around(cx); cx.notify() });
-                window.focus(&this.agent.focus_handle(cx));
+                this.talker().update(cx, |agent, cx| { agent.zoomed = !agent.zoomed; agent.look_around(cx); cx.notify() });
+                window.focus(&this.talker().focus_handle(cx));
                 cx.notify()
             },
             ToggleAgent => |this, window, cx| this.toggle_agent(window, cx),
+            StartParallel => |this, window, cx| this.start_parallel(window, cx),
+            NextTask => |this, window, cx| this.next_mate(window, cx),
             AskAgent => |this, window, cx| {
                 if !this.right { this.toggle_agent(window, cx) }
-                window.focus(&this.agent.focus_handle(cx))
+                window.focus(&this.talker().focus_handle(cx))
             },
             ShowExplorer => |this, window, cx| this.show_panel(Panel::Explorer, window, cx),
             ShowGit => |this, window, cx| this.show_panel(Panel::Git, window, cx),
@@ -2392,9 +2546,13 @@ impl Render for Workspace {
             SplitDown => |this, window, cx| { this.show_terminal(window, cx); this.terminals.update(cx, |terminals, cx| terminals.split(true, window, cx)) },
             ShowCompare => |this, window, cx| this.show_panel(Panel::Compare, window, cx),
             ShowPulls => |this, window, cx| this.show_panel(Panel::Pulls, window, cx),
+            CreateTicket => |this, window, cx| this.new_ticket(window, cx),
+            ShowTickets => |this, window, cx| this.show_panel(Panel::Tickets, window, cx),
             ShowDocker => |this, window, cx| if docker::enabled(cx) { this.show_panel(Panel::Docker, window, cx) } else { this.toast("Docker was not found. You can turn this on in Settings › Terminal and Docker.", false, cx) },
+            OpenReport => |this, window, cx| this.open_report(false, window, cx),
             OpenToolbox => |this, window, cx| this.open_toolbox(None, window, cx),
             OpenThemes => |this, window, cx| this.open_themes(false, window, cx),
+            OpenIcons => |this, window, cx| this.open_icons(false, window, cx),
             OpenStore => |this, window, cx| this.open_store(window, cx),
             ToggleMinimap => |_this, _w, cx| settings::toggle("minimap", cx),
             FindTodos => |this, window, cx| this.search_for(r"\b(TODO|FIXME|BUG|HACK|XXX)\b", "", true, window, cx),

@@ -95,6 +95,9 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "ctrl-~" => terminal_panel::NewTerminal,
         "secondary-shift-u" => ShowCompare,
         "secondary-shift-r" => ShowPulls,
+        "secondary-k i" => ShowTickets,
+        "secondary-k p" => StartParallel,
+        "secondary-k n" => NextTask,
         "secondary-shift-y" => ShowDocker,
         "secondary-k secondary-u" => OpenToolbox,
         "secondary-shift-m" => ShowProblems,
@@ -220,6 +223,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-shift-enter" => NewlineAbove,
         "tab" => Indent,
         "shift-tab" => Outdent,
+        "alt-\\" => SuggestCode,
         "secondary-]" => Indent,
         "secondary-[" => Outdent,
         "alt-up" => MoveLineUp,
@@ -286,6 +290,20 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "up" => menu::SelectPrevious,
         "down" => menu::SelectNext,
         "enter" => menu::Confirm,
+    );
+    bind!(all, Some("TicketText > TextInput"), "secondary-enter" => menu::Confirm);
+    bind!(all, Some("MentionChoices > TextInput"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
+        "tab" => menu::Confirm,
+        "escape" => menu::Cancel,
+    );
+    bind!(all, Some("TicketsPanel"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
+        "escape" => menu::Cancel,
     );
     bind!(all, Some("PullsPanel"),
         "up" => menu::SelectPrevious,
@@ -559,7 +577,7 @@ pub fn import(base: &str, found: &keymaps::Found, cx: &mut App) -> usize {
     count
 }
 
-const ONCE: [&str; 21] = [
+const ONCE: [&str; 22] = [
     "workspace::RunCustom",
     "workspace::ToggleFocusMode",
     "workspace::ToggleTerminal",
@@ -573,6 +591,7 @@ const ONCE: [&str; 21] = [
     "workspace::ShowApi",
     "workspace::ShowCompare",
     "workspace::ShowPulls",
+    "workspace::ShowTickets",
     "workspace::ShowDocker",
     "workspace::ToggleView",
     "workspace::ToggleFullScreen",

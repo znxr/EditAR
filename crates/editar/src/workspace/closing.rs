@@ -5,6 +5,7 @@ impl Workspace {
         let home: Arc<Path> = crate::os::home().into();
         window.set_window_title(ui::NAME);
         self.root = None;
+        (self.mate, self.crew) = (None, Vec::new());
         self.lsp = None;
         self.compare_from = None;
         self.refresh_parts(window, cx);
@@ -47,12 +48,7 @@ impl Workspace {
         });
     }
 
-    pub(super) fn switch(
-        &mut self,
-        root: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn switch(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
         let change = move |window: &mut Window, cx: &mut App| {
             weak.update(cx, |this, cx| {
@@ -83,7 +79,7 @@ impl Workspace {
             })
             .ok();
         };
-        if !self.agent.read(cx).is_busy() {
+        if !self.agents_busy(cx) {
             self.settle(window, cx, change);
             return;
         }

@@ -75,6 +75,13 @@ pub fn status_mark(entry: &Entry) -> (char, Color) {
 
 pub fn file_icon(path: &str) -> (IconName, Color) {
     let name = path.rsplit('/').next().unwrap_or(path);
+    match crate::settings::icons::file(name) {
+        Some(icon) => (icon, Color::Muted),
+        None => usual_icon(name),
+    }
+}
+
+pub fn usual_icon(name: &str) -> (IconName, Color) {
     let extension = name.rsplit('.').next().unwrap_or_default();
     match extension {
         _ if name.ends_with(".blade.php") => (IconName::Code, Color::Danger),
@@ -333,8 +340,15 @@ impl Explorer {
                 let mark = self.changes.get(&row.path).copied();
                 let open = row.folder.then(|| self.expanded.contains(&row.path));
                 let (icon, color) = match open {
-                    Some(true) => (IconName::FolderOpen, Color::Muted),
-                    Some(false) => (IconName::Folder, Color::Muted),
+                    Some(open) => {
+                        let usual = if open {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        };
+                        let own = crate::settings::icons::folder(&row.name, open);
+                        (own.unwrap_or(usual), Color::Muted)
+                    }
                     None => file_icon(&row.name),
                 };
                 let text = match mark {
@@ -746,6 +760,7 @@ fn end_menu(
         relative.clone(),
         path.clone(),
     );
+    let (name, folder) = (row.name.to_string(), row.folder);
     let (twin, renamed, deleted, gone) = (path.clone(), path.clone(), path.clone(), path.clone());
     menu.separator()
         .entry("Copy path", Some(IconName::Copy), move |_, cx| {
@@ -766,6 +781,11 @@ fn end_menu(
         .entry("Rename", Some(IconName::Pencil), move |window, cx| {
             rename(renamed.clone(), window, cx)
         })
+        .entry(
+            "Change icon…",
+            Some(IconName::Palette),
+            move |window, cx| settings::icons::change(name.clone(), folder, window, cx),
+        )
         .separator()
         .item(
             ContextMenuItem::new("Move to trash")
@@ -781,7 +801,7 @@ fn end_menu(
         )
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_dir() {
         return std::fs::copy(from, to).map(|_| ());
     }

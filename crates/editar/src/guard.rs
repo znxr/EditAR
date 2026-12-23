@@ -188,6 +188,7 @@ pub fn supervise() {
     let Some(program) = args.next() else {
         std::process::exit(2);
     };
+    let (program, args) = crate::remote::wrap(program, args.collect());
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
@@ -241,6 +242,7 @@ pub fn supervise() {
     let Some(program) = args.next() else {
         std::process::exit(2);
     };
+    let (program, args) = crate::remote::wrap(program, args.collect());
     let mut signals = unsafe { std::mem::zeroed() };
     unsafe {
         libc::sigemptyset(&mut signals);

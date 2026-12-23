@@ -29,11 +29,13 @@ use ui::{
 use crate::{
     explorer::DraggedPath,
     fuzzy,
+    git::diff::Side,
     language::lsp::uri,
     language::rpc::{Framing, Incoming, Rpc},
     motion::{self, Glide, Motion, lerp},
     palette, settings,
     settings::view::Section,
+    tests::{Tests, Verdict},
     viewer::markdown::{self, Segment},
     workspace::{self, Target, Workspace, act, bridge},
 };
@@ -47,6 +49,15 @@ const EXPAND_WITHIN: Pixels = px(40.);
 const COMPACT_HEIGHT: f32 = 40.;
 const SEND_SIZE: f32 = 32.;
 const SEND_INSET: f32 = 5.;
+
+#[derive(Clone)]
+pub struct Task {
+    pub title: String,
+    pub branch: String,
+    pub base: String,
+    pub path: PathBuf,
+    pub repo: PathBuf,
+}
 
 pub enum AgentEvent {
     NeedsApproval(SharedString),
@@ -153,6 +164,8 @@ pub struct Setting {
 
 pub struct AgentPanel {
     workspace: WeakEntity<Workspace>,
+    tests: Entity<Tests>,
+    tested: BTreeMap<PathBuf, (usize, usize)>,
     root: Arc<Path>,
     folders: Vec<Arc<Path>>,
     input: Entity<TextInput>,
@@ -186,6 +199,7 @@ pub struct AgentPanel {
     edits_open: bool,
     usage: Option<(u64, u64)>,
     pub zoomed: bool,
+    pub task: Option<Task>,
     place: Option<summary::Place>,
     unrolled: [bool; 3],
     summary_scroll: gpui::ScrollHandle,
@@ -196,10 +210,11 @@ pub struct AgentPanel {
     use_active: bool,
     defaults: Vec<(String, String)>,
     embeds: bool,
+    links: bool,
     steers: bool,
     images: bool,
     pub window: Option<gpui::WindowHandle<Workspace>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<AgentEvent> for AgentPanel {}
@@ -211,7 +226,12 @@ impl Focusable for AgentPanel {
 }
 
 impl AgentPanel {
-    pub fn new(workspace: WeakEntity<Workspace>, root: Arc<Path>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        tests: Entity<Tests>,
+        root: Arc<Path>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(cx)
                 .placeholder("Ask for a change… @ adds a file, / runs a command")
@@ -224,6 +244,7 @@ impl AgentPanel {
                 TextInputEvent::Changed => this.find_choices(cx),
             }),
             cx.observe_global::<agents::Installs>(|this, cx| this.installed(cx)),
+            cx.observe(&tests, |_, _, cx| cx.notify()),
         ];
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let scrolled = Rc::new(Cell::new(false));
@@ -231,6 +252,8 @@ impl AgentPanel {
         list.set_scroll_handler(move |_, _, _| moved.set(true));
         Self {
             workspace,
+            tests,
+            tested: BTreeMap::new(),
             root,
             folders: Vec::new(),
             input,
@@ -264,6 +287,7 @@ impl AgentPanel {
             edits_open: false,
             usage: None,
             zoomed: false,
+            task: None,
             place: None,
             unrolled: [false; 3],
             summary_scroll: gpui::ScrollHandle::new(),
@@ -274,6 +298,7 @@ impl AgentPanel {
             use_active: settings::flag("agent_share_file", cx),
             defaults: Vec::new(),
             embeds: false,
+            links: false,
             steers: false,
             images: false,
             window: None,
@@ -731,6 +756,7 @@ impl AgentPanel {
                     Ok(reply) => {
                         let abilities = &reply["agentCapabilities"];
                         this.embeds = abilities["promptCapabilities"]["embeddedContext"] == true;
+                        this.links = abilities["mcpCapabilities"]["http"] == true;
                         this.images = abilities["promptCapabilities"]["image"] == true;
                         this.loads = abilities["loadSession"] == true;
                         this.steers = reply["_meta"]["steering"]["supported"] == true;
@@ -807,17 +833,24 @@ impl AgentPanel {
     }
 
     fn open_session(&mut self, past: Option<String>, cx: &mut Context<Self>) {
-        let Some(rpc) = &self.rpc else {
+        let Some(rpc) = self.rpc.clone() else {
             return;
         };
         let generation = self.generation;
         self.session = past.clone();
         let own = self
             .window
-            .filter(|_| settings::flag("agent_tools", cx))
+            .filter(|_| settings::flag("agent_tools", cx) && self.task.is_none())
             .and_then(|window| bridge::seat(window, cx));
-        let servers: Vec<Value> = own.into_iter().collect();
-        let mut params = json!({ "cwd": &*self.root, "mcpServers": servers });
+        let (services, skipped) = crate::services::for_session(&self.root, self.links, cx);
+        if !skipped.is_empty() {
+            let text = format!(
+                "This agent cannot use services that are a link: {}.",
+                skipped.join(", ")
+            );
+            self.push(Entry::Issue(text.into()), cx);
+        }
+        let mut params = json!({ "cwd": &*self.root });
         let others: Vec<_> = self
             .folders
             .iter()
@@ -826,15 +859,17 @@ impl AgentPanel {
         if !others.is_empty() {
             params["additionalDirectories"] = json!(others);
         }
-        let opened = match &past {
+        let method = match &past {
             Some(id) => {
                 params["sessionId"] = json!(id);
-                rpc.request("session/load", params)
+                "session/load"
             }
-            None => rpc.request("session/new", params),
+            None => "session/new",
         };
         cx.spawn(async move |this, cx| {
-            let reply = opened.await;
+            let servers: Vec<_> = own.into_iter().chain(services.await).collect();
+            params["mcpServers"] = json!(servers);
+            let reply = rpc.request(method, params).await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
@@ -1000,6 +1035,16 @@ impl AgentPanel {
         if self.phase == Phase::Idle && self.rpc.is_none() {
             self.start(cx);
         }
+    }
+
+    pub fn needs_approval(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Tool(tool) if tool.permission.is_some()))
+    }
+
+    pub fn written(&self, cx: &App) -> String {
+        self.input.read(cx).text().trim().to_string()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -1246,6 +1291,9 @@ impl AgentPanel {
                     }
                 }
                 cx.emit(AgentEvent::Finished);
+                if settings::flag("agent_tests", cx) && this.queued.is_empty() && this.edits() != this.tested {
+                    this.prove(cx);
+                }
                 this.load_past(cx);
                 this.send_next(cx);
                 cx.notify();
@@ -1648,6 +1696,92 @@ impl AgentPanel {
             }
         }
         out
+    }
+
+    fn prove(&mut self, cx: &mut Context<Self>) {
+        self.tested = self.edits();
+        let changed = self.tested.keys().cloned().collect();
+        self.tests.update(cx, |tests, cx| tests.prove(changed, cx));
+    }
+
+    fn render_proof(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fresh = self.edits() == self.tested;
+        let verdict = self.tests.read(cx).verdict().filter(|_| fresh);
+        let plural = |count: usize| if count == 1 { "test" } else { "tests" };
+        let (icon, color, text) = match &verdict {
+            None => (IconName::Flask, Color::Muted, "Not tested yet".to_string()),
+            Some(Verdict::Running) => (
+                IconName::Loader,
+                Color::Accent,
+                "Running the tests that use these files…".into(),
+            ),
+            Some(Verdict::None) => (
+                IconName::Flask,
+                Color::Muted,
+                "No test uses these files".into(),
+            ),
+            Some(Verdict::Broken) => (
+                IconName::AlertTriangle,
+                Color::Warning,
+                "The tests could not run".into(),
+            ),
+            Some(Verdict::Stopped) => (IconName::Flask, Color::Muted, "Tests stopped".into()),
+            Some(Verdict::Done(passed, 0)) => (
+                IconName::CheckCircle,
+                Color::Success,
+                format!("{passed} {} passed", plural(*passed)),
+            ),
+            Some(Verdict::Done(passed, failed)) => (
+                IconName::XCircle,
+                Color::Danger,
+                format!(
+                    "{failed} of {} {} failed",
+                    passed + failed,
+                    plural(passed + failed)
+                ),
+            ),
+        };
+        let button = |id: &'static str, text: &'static str| {
+            Button::new(id, text)
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Ghost)
+        };
+        let running = matches!(verdict, Some(Verdict::Running));
+        let seen = matches!(
+            verdict,
+            Some(Verdict::Done(..) | Verdict::Broken | Verdict::Running)
+        );
+        let failed = matches!(verdict, Some(Verdict::Done(_, 1..)));
+        h_flex()
+            .h(ui::fit(30., 24.))
+            .pl_2()
+            .pr_1()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().colors.border_variant)
+            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+            .child(div().flex_1().min_w_0().child(Label::new(text).size(LabelSize::Small).truncate()))
+            .when(seen && self.task.is_none(), |this| {
+                this.child(button("proof-show", "Show").on_click(|_, window, cx| {
+                    act(window, cx, |workspace, window, cx| workspace.show_tests(window, cx))
+                }))
+            })
+            .when(failed, |this| {
+                this.child(button("proof-fix", "Fix").on_click(cx.listener(|this, _, window, cx| {
+                    let failures = this.tests.read(cx).failures();
+                    let text = format!("These tests fail after your changes. Find out if the code or the test is wrong and fix it.\n\n{failures}");
+                    this.draft(text, window, cx);
+                })))
+            })
+            .child(if running {
+                button("proof-stop", "Stop").on_click(cx.listener(|this, _, _, cx| {
+                    this.tests.update(cx, |tests, cx| tests.stop(cx))
+                }))
+            } else {
+                button("proof-run", if verdict.is_some() { "Run again" } else { "Run tests" })
+                    .on_click(cx.listener(|this, _, _, cx| this.prove(cx)))
+            })
+            .into_any_element()
     }
 
     fn range(&self) -> Option<(Spot, Spot)> {
@@ -2439,23 +2573,34 @@ impl AgentPanel {
                             Button::new("agent-review", "Review")
                                 .size(ButtonSize::Compact)
                                 .style(ButtonStyle::Ghost)
-                                .on_click(|_, window, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
+                                    if this.task.is_some() {
+                                        this.edits_open = true;
+                                        return cx.notify();
+                                    }
                                     act(window, cx, |workspace, window, cx| {
                                         workspace.show_source_control(window, cx)
                                     })
-                                }),
+                                })),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.edits_open = !this.edits_open;
                             cx.notify();
                         })),
                 )
+                .when(self.phase != Phase::Working, |this| {
+                    this.child(self.render_proof(cx))
+                })
                 .when(open, |this| {
                     this.child(ui::Faded::new(
                         "agent-edit-list",
                         v_flex().max_h(rems_from_px(160.)).px_1().pb_1().children(
                             edits.into_iter().enumerate().map(|(ix, (path, count))| {
+                                let base = self.task.as_ref().and_then(|task| {
+                                    let inside = path.strip_prefix(&task.path).ok()?;
+                                    Some(format!("{}:{}", task.base, crate::os::slashed(inside)))
+                                });
                                 let name = file_name(&path);
                                 let (icon, color) = crate::explorer::file_icon(&name);
                                 h_flex()
@@ -2474,9 +2619,17 @@ impl AgentPanel {
                                     )
                                     .child(stat(count))
                                     .on_click(move |_, window, cx| {
-                                        let path = path.clone();
-                                        act(window, cx, move |workspace, window, cx| {
-                                            workspace.diff_with_head(path, window, cx)
+                                        let (path, base) = (path.clone(), base.clone());
+                                        act(window, cx, move |workspace, window, cx| match base {
+                                            Some(base) => workspace.open_diff(
+                                                path.clone(),
+                                                "task",
+                                                Side::Object(base),
+                                                Side::Disk(path),
+                                                window,
+                                                cx,
+                                            ),
+                                            None => workspace.diff_with_head(path, window, cx),
                                         });
                                     })
                             }),
@@ -3076,6 +3229,18 @@ impl AgentPanel {
                         this.new_chat(cx);
                         this.input.read(cx).focus(window);
                     })),
+            )
+            .child(
+                IconButton::new("agent-parallel", IconName::GitBranch)
+                    .size(ButtonSize::Compact)
+                    .tooltip_with_action(
+                        "Do what you wrote in parallel, in its own copy of the project",
+                        &workspace::StartParallel,
+                        cx,
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(workspace::StartParallel), cx)
+                    }),
             )
             .when(self.zoomed, |this| {
                 let shown = settings::flag("agent_summary", cx);

@@ -15,9 +15,11 @@ use crate::{
     language::lsp::{Lsp, SERVERS, strings},
     language::options::{self, OptionsView},
     language::tools::{TOOLS, Tool, named},
+    services::ServicesView,
     settings,
     settings::keymap,
     settings::keymaps,
+    settings::languages::LanguagesView,
     workspace::{act, updates},
 };
 
@@ -29,6 +31,7 @@ pub enum Section {
     Git,
     Terminal,
     Agent,
+    Services,
     Servers,
     Commands,
     Keyboard,
@@ -37,13 +40,14 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Appearance,
         Self::Layout,
         Self::Editor,
         Self::Git,
         Self::Terminal,
         Self::Agent,
+        Self::Services,
         Self::Servers,
         Self::Commands,
         Self::Keyboard,
@@ -59,6 +63,9 @@ impl Section {
             Self::Git => "git source control version commit",
             Self::Terminal => "terminal console shell docker containers",
             Self::Agent => "agent ai assistant chat claude codex gemini model",
+            Self::Services => {
+                "services mcp connect integrations sentry notion atlassian playwright keys"
+            }
             Self::Servers => "language servers lsp formatters linters tools",
             Self::Commands => "custom commands palette shortcut",
             Self::Keyboard => "keyboard shortcuts keybindings keymap hotkeys",
@@ -98,6 +105,11 @@ impl Section {
                 "Agent",
                 IconName::Sparkles,
                 "Which coding agent the side panel talks to, its model, reasoning and permissions.",
+            ),
+            Self::Services => (
+                "Services",
+                IconName::Plug,
+                "Connect the agent to the tools you work with. Any service with MCP works.",
             ),
             Self::Servers => (
                 "Language servers",
@@ -172,6 +184,8 @@ pub struct SettingsView {
     font: Entity<TextInput>,
     family: String,
     commands: Entity<CommandsView>,
+    services: Entity<ServicesView>,
+    languages: Entity<LanguagesView>,
     options: Option<Entity<OptionsView>>,
     pub page: usize,
     shortcuts: Vec<Shortcut>,
@@ -297,6 +311,7 @@ impl SettingsView {
         });
         let family = settings::text("font_family", cx);
         let font = cx.new(|cx| TextInput::new(cx).with_text(family.clone()).compact());
+        let copilot = crate::copilot::shared(cx);
         let mut subscriptions = vec![
             cx.observe(&agent, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, _, cx| {
@@ -317,6 +332,7 @@ impl SettingsView {
                 cx.notify()
             }),
             cx.observe_global::<agents::Installs>(|_, cx| cx.notify()),
+            cx.observe(&copilot, |_, _, cx| cx.notify()),
         ];
         subscriptions.extend(
             lsp.as_ref()
@@ -330,6 +346,8 @@ impl SettingsView {
             font,
             family,
             commands: cx.new(|cx| CommandsView::new(root, cx)),
+            services: cx.new(ServicesView::new),
+            languages: cx.new(LanguagesView::new),
             options: None,
             page: 0,
             shortcuts: shortcuts(cx),
@@ -429,6 +447,12 @@ impl SettingsView {
                 ];
                 rows.extend([
                     row(
+                        &["icon_pack", "file icons"],
+                        "File icons",
+                        "See and install packs from Open VSX and Zed, or use your own pictures.",
+                        crate::settings::icons::picker(cx),
+                    ),
+                    row(
                         &["density"],
                         "Density",
                         "Size of rows, buttons, fields and margins.",
@@ -464,6 +488,18 @@ impl SettingsView {
                             same(["Compact", "Comfortable", "Relaxed"]),
                             cx,
                         ),
+                    ),
+                    toggle(
+                        &["high_contrast"],
+                        "High contrast",
+                        "Accessibility: clearer text, code and borders in any theme.",
+                        cx,
+                    ),
+                    toggle(
+                        &["reduce_motion"],
+                        "Reduce motion",
+                        "Accessibility: panels and scrolling move at once, without animation.",
+                        cx,
                     ),
                     toggle(
                         &["smooth_scroll"],
@@ -1119,7 +1155,7 @@ impl SettingsView {
                             .into_any_element(),
                     ),
                 ];
-                rows.splice(1..1, [update, toggle(&["updates"], "Look for updates", "When EditAR starts and every few hours. It only asks GitHub for the latest version.", cx)].into_iter().chain(command).chain(system));
+                rows.splice(1..1, [update, toggle(&["updates"], "Look for updates", "When EditAR starts and every few hours. It only asks GitHub for the latest version.", cx), toggle(&["crash_reports"], "Ask after a crash", "Offers to open a GitHub issue with the error. You read it and send it yourself: EditAR never sends anything.", cx)].into_iter().chain(command).chain(system));
                 rows.push(row(
                     &["source", "github", "license", "mit"],
                     "Source code",
@@ -1143,6 +1179,15 @@ impl SettingsView {
                 ));
                 rows
             }
+            Section::Services => vec![row(
+                &["mcp"],
+                "Services for the agent",
+                "Connect Playwright, Sentry, Notion or anything else with MCP.",
+                Button::new("services-open", "Open")
+                    .size(ButtonSize::Compact)
+                    .on_click(cx.listener(|this, _, _, cx| this.show(Section::Services, cx)))
+                    .into_any_element(),
+            )],
             Section::Commands => vec![row(
                 &["custom_commands"],
                 "Custom commands",
@@ -1331,12 +1376,23 @@ impl SettingsView {
             .collect();
         rows.insert(0, master);
         rows.extend(self.model_rows(cx));
+        let (detail, control) = crate::copilot::render(cx);
+        rows.push(Row { keys: &["ai_completion"], label: "Complete code with AI".into(), detail: format!("Grey text while you type. Tab accepts it, {} Right only a word, Escape hides it. It sends the file you are in to GitHub, never files with secrets.", if cfg!(target_os = "macos") { "Option" } else { "Ctrl" }).into(), control: segmented("ai_completion", same(["On", "When I ask", "Off"]), cx), stacked: false });
+        if crate::copilot::is_on(cx) {
+            rows.push(Row {
+                keys: &["ai_completion"],
+                label: crate::copilot::AGENT.into(),
+                detail: detail.into(),
+                control,
+                stacked: false,
+            });
+        }
         rows.extend([
             Row { keys: &["proactive"], label: "Act on its own".into(), detail: "When you save a change that breaks other files, it fixes them while you keep working. It never touches the file you are in or files with unsaved changes, and you can undo everything. Uses your agent account.".into(), control: segmented("proactive", same(["On", "Ask first", "Off"]), cx), stacked: false },
             Row { keys: &["proactive_ideas"], label: "Warn about real bugs".into(), detail: "Now and then it reviews what you just saved, and only speaks if it is sure.".into(), control: Switch::new("proactive_ideas", settings::flag("proactive_ideas", cx)).on_click(|_, _, cx| settings::toggle("proactive_ideas", cx)).into_any_element(), stacked: false },
             Row { keys: &["proactive_limit"], label: "Most times per hour".into(), detail: "How often it can start on its own.".into(), control: number("proactive_limit", vec![3, 6, 12, 30, 60], "", cx), stacked: false },
         ]);
-        let switches: [(&'static [&'static str; 1], &'static str, &'static str); 6] = [
+        let switches: [(&'static [&'static str; 1], &'static str, &'static str); 7] = [
             (
                 &["agent_tools"],
                 "Let the agent use EditAR",
@@ -1356,6 +1412,11 @@ impl SettingsView {
                 &["agent_thoughts"],
                 "Show reasoning",
                 "Keeps what the agent thinks unfolded in new messages.",
+            ),
+            (
+                &["agent_tests"],
+                "Test what it changes",
+                "When it finishes, runs only the tests that use the files it changed and shows the result next to them.",
             ),
             (
                 &["agent_notify"],
@@ -2211,7 +2272,11 @@ impl SettingsView {
         let (title, icon, detail) = section.describe();
         let reset = match section {
             Section::Keyboard => self.shortcuts.iter().any(|shortcut| shortcut.custom),
-            Section::Commands | Section::Servers | Section::About | Section::Agent => false,
+            Section::Commands
+            | Section::Services
+            | Section::Servers
+            | Section::About
+            | Section::Agent => false,
             _ => !compact,
         };
         h_flex()
@@ -2357,7 +2422,7 @@ impl SettingsView {
 fn render_row(row: Row, cx: &App) -> AnyElement {
     let colors = cx.theme().colors;
     let key = row.keys[0];
-    let reset = (!["agents", "servers", "custom_commands"].contains(&key)
+    let reset = (!["agents", "mcp", "servers", "custom_commands"].contains(&key)
         && !settings::is_default(key, cx))
     .then(|| {
         IconButton::new(
@@ -2856,7 +2921,15 @@ impl Render for SettingsView {
                 v_flex()
                     .gap_4()
                     .child(self.render_header(Section::Servers, false, cx))
+                    .child(div().w_full().min_w_0().child(self.languages.clone()))
                     .child(body),
+            )
+        } else if self.section == Section::Services {
+            self.scrolled(
+                v_flex()
+                    .gap_4()
+                    .child(self.render_header(Section::Services, false, cx))
+                    .child(div().w_full().min_w_0().child(self.services.clone())),
             )
         } else if self.section == Section::Commands {
             self.scrolled(

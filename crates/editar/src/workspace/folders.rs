@@ -1,4 +1,5 @@
 use super::*;
+use crate::remote::Far;
 
 pub(super) struct Folder {
     pub root: Arc<Path>,
@@ -6,12 +7,14 @@ pub(super) struct Folder {
     git_panel: Entity<GitPanel>,
     compare: Entity<ComparePanel>,
     pulls: Entity<PullsPanel>,
+    tickets: Entity<TicketsPanel>,
     pub api: Entity<ApiStore>,
     api_panel: Entity<ApiPanel>,
     pub lsp: Entity<Lsp>,
     files: Arc<Vec<String>>,
     listing: Option<Task<()>>,
     watcher: Option<Task<()>>,
+    far: Option<Far>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,10 +205,29 @@ impl Workspace {
         self.git_panel = cx.new(|cx| GitPanel::new(self.git.clone(), cx));
         self.compare = cx.new(|cx| ComparePanel::new(self.git.clone(), cx));
         self.pulls = cx.new(|cx| PullsPanel::new(self.git.clone(), cx));
+        self.tickets = cx.new(|cx| TicketsPanel::new(self.git.clone(), cx));
         self.agent.update(cx, |agent, cx| {
             agent.set_place(self.git.clone(), self.pulls.clone(), cx)
         });
         self.api_panel = cx.new(|cx| ApiPanel::new(self.api.clone(), cx));
+    }
+
+    pub fn far(&self) -> Option<&Far> {
+        let root = self.root.as_ref()?;
+        let folder = self.folders.iter().find(|folder| folder.root == *root);
+        folder?.far.as_ref()
+    }
+
+    pub fn restart_servers(&self, root: &Path, cx: &mut Context<Self>) {
+        let folder = self.folders.iter().find(|folder| *folder.root == *root);
+        if let Some(folder) = folder {
+            folder.lsp.update(cx, |lsp, cx| lsp.restart(cx));
+        }
+    }
+
+    pub fn far_at(&mut self, root: &Path) -> Option<&mut Far> {
+        let mut folders = self.folders.iter_mut();
+        folders.find(|folder| *folder.root == *root)?.far.as_mut()
     }
 
     pub(super) fn mount(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,6 +239,8 @@ impl Workspace {
             self.compare
                 .update(cx, |compare, _| compare.visible = false);
             self.pulls.update(cx, |pulls, _| pulls.visible = false);
+            self.tickets
+                .update(cx, |tickets, _| tickets.visible = false);
             self.refresh_parts(window, cx);
         }
         self.git
@@ -240,12 +264,15 @@ impl Workspace {
             },
         ));
         subscriptions.push(cx.observe(&lsp, |_, _, cx| cx.notify()));
+        let far = self.follow_remote(&root, window, cx);
         self.folders.push(Folder {
+            far,
             root: root.clone(),
             git: self.git.clone(),
             git_panel: self.git_panel.clone(),
             compare: self.compare.clone(),
             pulls: self.pulls.clone(),
+            tickets: self.tickets.clone(),
             api: self.api.clone(),
             api_panel: self.api_panel.clone(),
             lsp,
@@ -323,6 +350,9 @@ impl Workspace {
         if self.right {
             self.agent.update(cx, |agent, cx| agent.opened(cx));
         }
+        if let Some(root) = self.folders.first().map(|folder| folder.root.to_path_buf()) {
+            self.find_crew(root, window, cx);
+        }
         if let Some(item) = self.items.get(self.active) {
             window.focus(&item.focus(cx));
         }
@@ -386,6 +416,9 @@ impl Workspace {
         self.compare
             .update(cx, |compare, _| compare.visible = false);
         self.pulls.update(cx, |pulls, _| pulls.visible = false);
+        self.tickets
+            .update(cx, |tickets, _| tickets.visible = false);
+        self.tickets = folder.tickets.clone();
         (self.root, self.lsp) = (Some(folder.root.clone()), Some(folder.lsp.clone()));
         (self.git, self.git_panel, self.compare, self.pulls) = (
             folder.git.clone(),
@@ -425,6 +458,11 @@ impl Workspace {
                 .find(|folder| folder.git == view.read(cx).git)
                 .map(|folder| folder.root.clone()),
             Item::Pull(view) => self
+                .folders
+                .iter()
+                .find(|folder| folder.git == view.read(cx).git)
+                .map(|folder| folder.root.clone()),
+            Item::Ticket(view) => self
                 .folders
                 .iter()
                 .find(|folder| folder.git == view.read(cx).git)
@@ -521,6 +559,7 @@ impl Workspace {
         let mine = |this: &Self, item: &Item, cx: &App| match item {
             Item::Graph(view) => view.read(cx).git == git,
             Item::Pull(view) => view.read(cx).git == git,
+            Item::Ticket(view) => view.read(cx).git == git,
             Item::Api(view) => view.read(cx).store == api,
             Item::Diff(view) => this
                 .folder_of(&view.read(cx).path)
@@ -603,7 +642,7 @@ impl Workspace {
     pub(super) fn render_folder_choice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let own = matches!(
             self.panel,
-            Panel::Git | Panel::Compare | Panel::Pulls | Panel::Api
+            Panel::Git | Panel::Compare | Panel::Pulls | Panel::Tickets | Panel::Api
         );
         (own && self.folders.len() > 1).then(|| {
             let colors = cx.theme().colors;

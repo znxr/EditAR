@@ -8,6 +8,8 @@ mod avatar;
 mod caption_buttons;
 mod cli;
 mod commands;
+mod copilot;
+mod crash;
 mod cryo;
 mod debug;
 mod desktop;
@@ -23,13 +25,19 @@ mod motion;
 mod onboarding;
 mod os;
 mod palette;
+mod remote;
+mod report;
 mod search;
+mod services;
 mod settings;
 mod terminal;
 mod tests;
+mod tickets;
+mod trace;
 mod trust;
 mod viewer;
 mod vim;
+mod web;
 mod window_frame;
 mod workspace;
 
@@ -252,11 +260,13 @@ fn menus(cx: &mut App) {
 
 fn main() {
     guard::supervise();
+    remote::run_there();
     workspace::bridge::pipe();
     let Some(start) = cli::start() else {
         return;
     };
     updater::install::adopt();
+    crash::watch();
     let app = Application::new().with_assets(Assets);
     let opened = start.sender.clone();
     app.on_open_urls(move |urls| {
@@ -297,6 +307,11 @@ fn main() {
             );
         })
         .detach();
+        cx.on_app_quit(|_| {
+            crash::left_well();
+            async {}
+        })
+        .detach();
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -325,6 +340,7 @@ fn main() {
         if let Some(window) = windows(cx).first() {
             let _ = window.update(cx, |workspace, window, cx| {
                 workspace.recover(true, window, cx);
+                workspace.ask_about_crash(window, cx);
                 workspace::updates::greet(workspace, cx);
                 if let Some(ready) = ready {
                     window.defer(cx, move |_, _| updater::install::mark_ready(&ready));

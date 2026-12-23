@@ -24,6 +24,11 @@ const KEY: &str = "EDITAR_BRIDGE_KEY";
 
 const READ: &[(&str, &str, &str)] = &[
     (
+        "debug_state",
+        "What EditAR's debugger shows now: why it is paused, the stack, the local values, the breakpoints and the last output.",
+        r#"{"type":"object","properties":{}}"#,
+    ),
+    (
         "editor_state",
         "What the user sees in EditAR right now: project, open tabs, the active file with its cursor, unsaved files, visible panels and Git branch. Call it when the user says “this file”, “here” or “what I have open”.",
         r#"{"type":"object","properties":{}}"#,
@@ -71,6 +76,26 @@ const READ: &[(&str, &str, &str)] = &[
 ];
 
 const ACT: &[(&str, &str, &str)] = &[
+    (
+        "debug_breakpoint",
+        "Set or remove a breakpoint in EditAR's debugger. With condition it stops only when that expression is true; with log it prints and does not stop.",
+        r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"condition":{"type":"string"},"log":{"type":"string","description":"Text, with expressions in {braces}"},"remove":{"type":"boolean"}},"required":["path","line"]}"#,
+    ),
+    (
+        "debug_start",
+        "Start a program or one test under EditAR's debugger and wait until it stops at a breakpoint or ends. Returns the stack, the local values and the output. Set breakpoints first. Use it to see real values instead of guessing or adding prints.",
+        r#"{"type":"object","properties":{"path":{"type":"string","description":"File to debug, or file of the test"},"test":{"type":"string","description":"Name of one test in path"},"configuration":{"type":"string","description":"Name of a configuration in launch.json"}}}"#,
+    ),
+    (
+        "debug_step",
+        "Move the paused program and wait until it stops again. to runs until path and line.",
+        r#"{"type":"object","properties":{"action":{"type":"string","enum":["continue","over","into","out","to","pause","stop"]},"path":{"type":"string"},"line":{"type":"integer"}},"required":["action"]}"#,
+    ),
+    (
+        "debug_evaluate",
+        "Value of an expression where the program is paused.",
+        r#"{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}"#,
+    ),
     (
         "open_file",
         "Open a file in EditAR, at a line if given, so the user sees it. Use it to show what you are talking about.",
@@ -133,6 +158,11 @@ const PRIVATE: &[&str] = &[
     "agent",
     "agent_defaults",
     "agent_tools",
+    "mcp",
+    "tickets",
+    "own_languages",
+    "work_summary",
+    "agent_tests",
     "proactive",
     "proactive_ideas",
     "proactive_limit",
@@ -145,8 +175,10 @@ const PRIVATE: &[&str] = &[
     "keymap",
     "tools",
     "ai",
+    "ai_completion",
     "api_insecure",
     "updates",
+    "crash_reports",
     "vim_keys",
     "languages",
 ];
@@ -344,7 +376,7 @@ fn answer(key: &str, message: &Value, cx: &mut gpui::App) -> Task<Option<Value>>
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "editar", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "You are running inside EditAR, the user's code editor. These tools see and control it. Prefer them over the shell when they fit: problems for errors, code_navigation for definitions and references, open_file to show code, run_in_terminal for servers, send_request for HTTP calls. Your answers are shown as Markdown with pictures: to show the user an image, write ![what it is](/absolute/path.png) on its own line.",
+            "instructions": "You are running inside EditAR, the user's code editor. These tools see and control it. Prefer them over the shell when they fit: problems for errors, code_navigation for definitions and references, open_file to show code, run_in_terminal for servers, debug_breakpoint and debug_start to find why something fails by looking at real values, send_request for HTTP calls. Your answers are shown as Markdown with pictures: to show the user an image, write ![what it is](/absolute/path.png) on its own line.",
         }),
         "ping" => json!({}),
         "tools/list" => {
@@ -418,6 +450,7 @@ impl Workspace {
         settings::enter(self.root.as_deref(), cx);
         let text = |key: &str| args[key].as_str().map(str::to_string);
         match name {
+            _ if name.starts_with("debug_") => return self.use_debugger(name, args, window, cx),
             "code_navigation" => return self.navigate(args, window, cx),
             "toolbox" => {
                 let wanted = text("tool").unwrap_or_default();
@@ -681,7 +714,7 @@ impl Workspace {
 
     fn keep_agent(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.right {
-            window.focus(&self.agent.focus_handle(cx));
+            window.focus(&self.talker().focus_handle(cx));
         }
     }
 

@@ -337,9 +337,7 @@ impl Workspace {
                 .iter()
                 .map(|window| window.read(cx).terminals.read(cx).busy(cx))
                 .sum();
-            let agent = windows
-                .iter()
-                .any(|window| window.read(cx).agent.read(cx).is_busy());
+            let agent = windows.iter().any(|window| window.read(cx).agents_busy(cx));
             let what = match (count, agent) {
                 (0, false) => return install(cx),
                 (0, true) => "The agent is still working".to_string(),

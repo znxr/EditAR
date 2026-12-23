@@ -107,7 +107,7 @@ impl Element for Clipped {
     ) {
         let (Some(run), true) = (
             measured.runs.first(),
-            bounds.size.width < measured.line.width,
+            bounds.size.width + gpui::px(1.) < measured.line.width,
         ) else {
             return;
         };

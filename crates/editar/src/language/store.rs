@@ -241,6 +241,8 @@ pub fn load_stars(repos: &[String], fresh: bool) -> HashMap<String, u64> {
 pub fn short_count(count: u64) -> String {
     if count < 1000 {
         count.to_string()
+    } else if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.).replace(".0M", "M")
     } else {
         format!("{:.1}k", count as f64 / 1000.).replace(".0k", "k")
     }

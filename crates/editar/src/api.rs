@@ -345,7 +345,7 @@ fn fill(text: &str, variables: &[Pair]) -> Result<String, String> {
     Ok(out)
 }
 
-fn shell_words(text: &str) -> Vec<String> {
+pub fn shell_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = text.chars().peekable();
@@ -1969,7 +1969,8 @@ fn request_menu(menu: ContextMenu, request: Request, panel: PanelRef, cx: &App) 
     let menu = if many {
         menu.header(format!("{} requests", ids.len()))
     } else {
-        let (copied, twin, linked) = (request.clone(), request.clone(), request);
+        let (copied, twin, linked, traced) =
+            (request.clone(), request.clone(), request.clone(), request);
         menu.entry("Open", Some(IconName::ArrowRight), move |window, cx| {
             act(window, cx, move |workspace, window, cx| {
                 workspace.open_request(id, window, cx)
@@ -2014,6 +2015,15 @@ fn request_menu(menu: ContextMenu, request: Request, panel: PanelRef, cx: &App) 
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }),
         )
+        .entry("Follow to the database", Some(IconName::Database), {
+            let wanted = (traced.method.clone(), traced.url.clone());
+            move |window, cx| {
+                let wanted = wanted.clone();
+                act(window, cx, move |workspace, window, cx| {
+                    workspace.trace_route(Some(wanted), window, cx)
+                })
+            }
+        })
         .separator()
     };
     menu.entry(

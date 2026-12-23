@@ -25,7 +25,10 @@ fn within(trusted: &[PathBuf], path: &Path) -> bool {
 }
 
 pub fn allows(path: &Path) -> bool {
-    cfg!(test) || path == os::home() || TRUSTED.read().is_ok_and(|trusted| within(&trusted, path))
+    cfg!(test)
+        || path == os::home()
+        || path.starts_with(crate::workspace::crew::place())
+        || TRUSTED.read().is_ok_and(|trusted| within(&trusted, path))
 }
 
 pub fn allows_git(path: &Path) -> bool {

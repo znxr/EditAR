@@ -149,6 +149,34 @@ pub fn build(names: &Names, options: bool) {
             json!({ "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }),
         ),
         (
+            "tickets",
+            each(
+                ["github", "jira", "trello"].map(String::from).to_vec(),
+                json!(true),
+            ),
+        ),
+        (
+            "own_languages",
+            json!({ "type": "object", "additionalProperties": { "type": "object", "required": ["files"], "properties": {
+            "files": { "type": "array", "items": { "type": "string" }, "description": "How its files end, like .zeb" },
+            "like": { "type": ["string", "null"], "description": "Language with the same colours, like Rust" },
+            "comment": { "type": "string", "description": "What a comment starts with, or its start and end with a space between" },
+            "keywords": { "type": "string", "description": "Words to highlight, with spaces, when like is not set" },
+            "server": { "type": "string", "description": "Command of its language server" },
+        } } }),
+        ),
+        (
+            "mcp",
+            json!({ "type": "object", "additionalProperties": { "type": "object", "properties": {
+            "command": { "type": "string", "description": "Program to run" },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "env": { "type": "object", "description": "An empty value is read from the keychain" },
+            "url": { "type": "string", "description": "Address of a service on the web" },
+            "headers": { "type": "object", "description": "An empty value is read from the keychain" },
+            "off": { "type": "boolean", "default": false },
+        } } }),
+        ),
+        (
             "custom_commands",
             json!({ "type": "array", "items": { "type": "object", "required": ["name", "kind", "run"], "properties": {
             "name": { "type": "string", "description": "Title in the palette" },

@@ -1,4 +1,6 @@
 pub mod card;
+mod checks;
+mod create;
 pub mod view;
 
 use std::{collections::HashMap, io::Write, process::Stdio};
@@ -11,7 +13,10 @@ use ui::{
     prelude::*,
 };
 
-use self::view::PullView;
+use self::{
+    create::{Created, NewPull},
+    view::PullView,
+};
 use crate::{
     avatar::avatar,
     git::{self, Git, GitEvent},
@@ -242,6 +247,7 @@ pub struct PullsPanel {
     views: HashMap<u64, WeakEntity<PullView>>,
     selected: Option<u64>,
     filter: Entity<TextInput>,
+    making: Option<(Entity<NewPull>, Subscription)>,
     pub visible: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -278,6 +284,7 @@ impl PullsPanel {
             views: HashMap::new(),
             selected: None,
             filter,
+            making: None,
             visible: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -341,6 +348,25 @@ impl PullsPanel {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    pub fn make(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(loaded)) = &self.loaded else {
+            return;
+        };
+        let (git, home) = (self.git.clone(), loaded.web.clone());
+        let form = cx.new(|cx| NewPull::new(git, home, window, cx));
+        let ended = cx.subscribe_in(&form, window, |this, _, event, window, cx| {
+            this.making = None;
+            if let Created::Done(number) = event {
+                this.refresh(cx);
+                this.open(*number, window, cx);
+            }
+            window.focus(&this.focus);
+            cx.notify();
+        });
+        self.making = Some((form, ended));
         cx.notify();
     }
 
@@ -488,13 +514,7 @@ impl PullsPanel {
 impl Render for PullsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let git = self.git.read(cx);
-        let create = git.web.as_ref().map(|web| {
-            format!(
-                "{web}/compare/{}?expand=1",
-                crate::avatar::encode(&git.status.branch)
-            )
-        });
-        let online = create.is_some();
+        let online = git.web.is_some();
         let shown = self.shown(cx);
         let mut rows = Vec::new();
         for (title, briefs) in &shown {
@@ -533,13 +553,9 @@ impl Render for PullsPanel {
                     .action(
                         IconButton::new("pulls-new", IconName::Plus)
                             .size(ButtonSize::Compact)
-                            .tooltip("New pull request from this branch, in the browser")
-                            .disabled(!online)
-                            .on_click(move |_, _, cx| {
-                                if let Some(url) = &create {
-                                    crate::os::browse(url, cx)
-                                }
-                            }),
+                            .tooltip("New pull request from this branch")
+                            .disabled(!matches!(self.loaded, Some(Ok(_))))
+                            .on_click(cx.listener(|this, _, window, cx| this.make(window, cx))),
                     )
                     .action(
                         IconButton::new("pulls-refresh", IconName::Refresh)
@@ -554,6 +570,13 @@ impl Render for PullsPanel {
                     "Not on GitHub",
                     "This project has no GitHub remote called origin.".into(),
                 ),
+                _ if self.making.is_some() => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(self.making.as_ref().map(|(form, _)| form.clone()))
+                    .into_any_element(),
                 None => empty("Loading…", "".into()),
                 Some(Err(error)) => empty("GitHub is not available", error.clone()),
                 Some(Ok(loaded)) => v_flex()

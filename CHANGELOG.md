@@ -4,6 +4,26 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.3] - Unreleased
+
+### Added
+
+- **Folders on other computers.** Open a folder over SSH or inside a running container from the command palette. Git, the terminal, tests and language servers run there. If the connection drops you keep working, and your changes are sent when it is back.
+- **Work tickets.** GitHub Issues, Jira and Trello in one panel. See the current sprint, the next one and the backlog, filter by status, person, type, priority or project, and create tickets. Each ticket shows its branches and pull requests, and lets you change its status and who does it, comment with @ mentions, start a branch or give it to the agent. EditAR never changes a ticket on its own.
+- **AI completion** with GitHub Copilot, suggested as you type.
+- **Several agent tasks at once.** Each one works on its own copy of the project, and you choose which result to bring back.
+- **The agent proves its work.** After it changes code, the tests that use that code run and you see the result. It can also use the debugger.
+- **Why did CI fail?** See the lines that matter from a failed check, run it again or ask the agent to fix it.
+- **Create pull requests** from the editor.
+- **Follow a route to the database.** See which code and which tables a request uses, and open the table in Cryo. Reads Laravel, Express, Nest, Next, FastAPI, Flask, Go and similar.
+- **Work summary** for your daily or weekly, by hand or on the days and time you choose.
+- **More services for the agent.** Connect any MCP server from Settings.
+- **File icons.** See and install more than 150 icon packs from Open VSX and Zed, or the icons of the Nerd Fonts. You can also use a folder with your own pictures, or change a single icon from the menu of a file.
+- **Your own languages.** Add colors and a language server for a language EditAR does not know.
+- **Drag tabs** to reorder them, move them to another group or split the editor.
+- **High contrast** and **Reduce motion**, in Settings, Appearance.
+- After an unexpected close, EditAR offers to open a GitHub issue with the error. You read it first and send it yourself. You can turn this off.
+
 ## [0.1.2] - 2026-12-22
 
 ### Changed

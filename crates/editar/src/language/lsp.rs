@@ -24,7 +24,7 @@ pub struct ServerDef {
     pub name: &'static str,
     pub registry: &'static str,
     pub packages: &'static [&'static str],
-    command: &'static [&'static str],
+    pub command: &'static [&'static str],
     pub languages: &'static [&'static str],
 }
 
@@ -203,6 +203,7 @@ pub fn locate(program: &str) -> Option<PathBuf> {
                 Some(path)
             }
         })
+        .or_else(|| crate::remote::has(program).then(|| program.into()))
 }
 
 fn in_toolchain(program: &str) -> Option<PathBuf> {
@@ -1095,6 +1096,12 @@ impl Lsp {
             {
                 self.launch(name.clone().into(), command, languages, cx);
             }
+        }
+        let own = settings::get("own_languages", cx);
+        let server = own[lang.name]["server"].as_str().unwrap_or_default();
+        let command: Vec<_> = server.split_whitespace().map(str::to_string).collect();
+        if !command.is_empty() && overrides[lang.name] != json!(false) {
+            self.launch(lang.name.into(), command, vec![lang.id.into()], cx);
         }
     }
 

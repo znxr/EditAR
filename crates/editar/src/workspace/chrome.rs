@@ -697,6 +697,14 @@ impl Workspace {
                     0,
                 ))
             })
+            .child(entry(
+                "activity-tickets",
+                IconName::Ticket,
+                "Tickets",
+                &ShowTickets,
+                on(Panel::Tickets),
+                0,
+            ))
             .when(settings::flag("api_client", cx), |this| {
                 this.child(entry(
                     "activity-api",
@@ -886,6 +894,22 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .when(!flipped, |this| this.child(toggle()))
+                    .when_some(self.far(), |this, far| {
+                        let color = if far.issue.is_some() {
+                            Color::Danger
+                        } else {
+                            Color::Success
+                        };
+                        this.child(
+                            item("status-remote", None)
+                                .child(
+                                    Icon::new(IconName::Server)
+                                        .size(IconSize::XSmall)
+                                        .color(color),
+                                )
+                                .child(small(far.label.clone(), Color::Muted)),
+                        )
+                    })
                     .when(!self.untrusted().is_empty(), |this| {
                         this.child(
                             item("status-trust", Some(Box::new(TrustProject)))

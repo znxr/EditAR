@@ -51,7 +51,7 @@ jobs:
         run: ls -d "$RUNNER_TOOL_CACHE"/go/*/arm64/bin | tail -1 >> "$GITHUB_PATH"
 
       - name: Debug, test, resolve a conflict and read pull requests
-        timeout-minutes: 35
+        timeout-minutes: 45
         env:
           GH_TOKEN: ${{ github.token }}
         run: python packaging/try-features.py

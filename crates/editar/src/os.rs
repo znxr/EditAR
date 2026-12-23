@@ -366,3 +366,42 @@ mod tests {
         assert_eq!(slashed(Path::new("a").join("b").as_path()), "a/b");
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    pub day: i64,
+    pub weekday: usize,
+    pub minute: u32,
+}
+
+#[cfg(unix)]
+pub fn clock() -> Option<Clock> {
+    let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs() as i64;
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&(now as libc::time_t), &mut parts) }.is_null() {
+        return None;
+    }
+    let shifted = now + parts.tm_gmtoff as i64;
+    Some(at(shifted))
+}
+
+#[cfg(windows)]
+pub fn clock() -> Option<Clock> {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+    let mut parts: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut parts) };
+    let text = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:00Z",
+        parts.wYear, parts.wMonth, parts.wDay, parts.wHour, parts.wMinute
+    );
+    Some(at(crate::git::pulls::epoch(&text)))
+}
+
+fn at(local: i64) -> Clock {
+    let day = local.div_euclid(86_400);
+    Clock {
+        day,
+        weekday: (day + 3).rem_euclid(7) as usize,
+        minute: (local.rem_euclid(86_400) / 60) as u32,
+    }
+}

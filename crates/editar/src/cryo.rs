@@ -208,6 +208,29 @@ pub fn pick_connection(
     .detach();
 }
 
+pub fn describe(
+    table: String,
+    this: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    pick_connection(
+        "In which connection?",
+        this,
+        window,
+        cx,
+        move |name, this, window, cx| {
+            let line = format!(
+                "{} describe -c {} -- {}",
+                command(),
+                quote(&name),
+                quote(&table)
+            );
+            this.run_in_terminal(Some(table.clone()), line, None, window, cx);
+        },
+    );
+}
+
 pub fn run_file(
     path: PathBuf,
     this: &mut Workspace,

@@ -72,6 +72,11 @@ fn run(args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub fn names() -> Vec<String> {
+    let found = run(&["ps", "--format", "{{.Names}}"]).unwrap_or_default();
+    found.lines().map(str::to_string).collect()
+}
+
 fn containers(text: &str) -> Vec<Container> {
     let mut out: Vec<Container> = text
         .lines()

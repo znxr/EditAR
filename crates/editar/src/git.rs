@@ -40,7 +40,16 @@ fn launch(
     if !crate::trust::allows_git(root) {
         return Err(crate::trust::BLOCKED.into());
     }
-    let mut child = crate::os::command("git")
+    let there = crate::remote::Place::of(root).is_some();
+    let mut start = if there {
+        crate::guard::command("git")
+    } else {
+        crate::os::command("git")
+    };
+    if there {
+        start.current_dir(root);
+    }
+    let mut child = start
         .arg("-C")
         .arg(root)
         .args([

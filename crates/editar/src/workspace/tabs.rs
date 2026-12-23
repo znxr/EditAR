@@ -18,6 +18,12 @@ impl Workspace {
         self.activate(at, window, cx);
     }
 
+    pub fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.active.checked_sub(1) {
+            self.activate(before, window, cx);
+        }
+    }
+
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(ix).cloned() else {
             return;
@@ -409,6 +415,7 @@ impl Workspace {
     }
 
     pub(super) fn render_tabs(&self, pane: panes::Shown, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors;
         let titles: Vec<_> = pane.items.iter().map(|item| item.title(cx)).collect();
         let strip = h_flex()
             .id("tab-bar")
@@ -426,10 +433,24 @@ impl Workspace {
                     });
                     let label =
                         folder.map_or(title.clone(), |folder| format!("{title} · {folder}").into());
+                    let dragged = panes::DraggedTab {
+                        ix,
+                        title: title.clone(),
+                        icon: *icon,
+                        color: *color,
+                    };
+                    let (at, accent) = (pane.at, colors.element_selected);
                     div()
                         .id(("tab-slot", ix))
                         .h_full()
                         .flex_none()
+                        .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                        .drag_over::<panes::DraggedTab>(move |style, _, _, _| style.bg(accent))
+                        .on_drop(
+                            cx.listener(move |this, tab: &panes::DraggedTab, window, cx| {
+                                this.drop_tab(tab.ix, at, panes::Place::Tab(ix), window, cx)
+                            }),
+                        )
                         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                         .on_mouse_up(
                             MouseButton::Middle,
@@ -551,7 +572,7 @@ impl Workspace {
                                             Some(IconName::ArrowLeftRight),
                                             run(|this, ix, window, cx| {
                                                 this.activate(ix, window, cx);
-                                                this.send_to_pane(false, window, cx)
+                                                this.send_to_pane(false, None, window, cx)
                                             }),
                                         )
                                     } else {

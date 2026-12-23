@@ -40,7 +40,7 @@ pub use count_badge::CountBadge;
 pub use divider::Divider;
 pub use edge_fade::{EdgeFade, Faded};
 pub use empty_state::EmptyState;
-pub use icon::{Icon, IconName, IconSize};
+pub use icon::{Icon, IconName, IconSize, own_icon};
 pub use icon_button::IconButton;
 pub use kbd::Kbd;
 pub use key_binding_text::{MAIN_KEY, action_key, is_shadowed, key_binding_text};

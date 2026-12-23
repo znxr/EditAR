@@ -11,6 +11,7 @@ use ui::prelude::*;
 use crate::{
     editor::buffer::{Buffer, Selection},
     editor::folds::{self, Hidden},
+    editor::ghost,
     editor::syntax::{Kind, Scope},
     editor::*,
     git::commit_card::CommitCard,
@@ -79,6 +80,7 @@ pub struct Layout {
     top: Pixels,
     first: usize,
     hidden: Hidden,
+    gap: Option<(usize, usize)>,
     rows: Vec<Row>,
     sticky: Vec<(Row, Pixels)>,
     thumb: Option<(Bounds<Pixels>, f32)>,
@@ -118,7 +120,9 @@ impl Layout {
     }
 
     fn y(&self, line: usize) -> Pixels {
-        self.top + self.line_height * (self.hidden.row(line) as f32 - self.first as f32)
+        let pushed = self.gap.filter(|(at, _)| line > *at);
+        let row = self.hidden.row(line) + pushed.map_or(0, |(_, rows)| rows);
+        self.top + self.line_height * (row as f32 - self.first as f32)
     }
 
     fn row(&self, line: usize) -> Option<&Row> {
@@ -137,6 +141,10 @@ impl Layout {
     pub fn offset(&self, buffer: &Buffer, position: gpui::Point<Pixels>) -> usize {
         let row = (((position.y - self.top) / self.line_height).floor() + self.first as f32).max(0.)
             as usize;
+        let row = self.gap.map_or(row, |(at, rows)| {
+            let at = self.hidden.row(at);
+            row - row.saturating_sub(at).min(rows)
+        });
         match row.checked_sub(self.first).and_then(|ix| self.rows.get(ix)) {
             Some(row) => buffer.clip(row.offset(position.x - self.text_x)),
             None if row >= buffer.row_count() => buffer.len(),
@@ -307,7 +315,7 @@ fn text_runs(
         strikethrough: None,
     };
     let note = |hint: &Hint| TextRun {
-        background_color: Some(theme.colors.element.opacity(0.7)),
+        background_color: (!hint.ghost).then(|| theme.colors.element.opacity(0.7)),
         ..plain(hint.text.len(), theme.colors.text_placeholder)
     };
     let mut hints = hints.iter().peekable();
@@ -461,6 +469,10 @@ impl Editor {
         let shared = (whole.len() < MAX_LINE * 12).then(|| self.highlight(whole.clone()));
         self.enrich(hidden.line(first)..hidden.line(last.max(1) - 1) + 1, cx);
         let hinting = settings::flag("inlay_hints", cx) && !secrets;
+        let ghost = self.ghost.as_ref().filter(|_| !self.covered && !secrets);
+        let more = ghost.map_or(0, |ghost| ghost.lines().count() - 1);
+        let gap = (more > 0).then(|| (self.buffer.line_of(self.head()), more));
+        let ghost = ghost.map(ghost::Ghost::hint);
         let mut rows: Vec<Row> = Vec::with_capacity(spans.len());
         for (ix, span) in spans.into_iter().enumerate() {
             let text = self.buffer.slice(span.clone()).to_string();
@@ -477,7 +489,7 @@ impl Editor {
                 .flatten()
                 .or_else(|| self.covered.then(|| cover(&text)).flatten())
                 .unwrap_or_else(|| expand(&text));
-            let hints: Vec<_> = if self.covered || !hinting {
+            let mut hints: Vec<_> = if self.covered || !hinting {
                 Vec::new()
             } else {
                 let from = self
@@ -490,6 +502,12 @@ impl Editor {
                     .map(|hint| (hint.at - span.start, hint))
                     .collect()
             };
+            if let Some(ghost) = &ghost
+                && (span.start..=span.end).contains(&ghost.at)
+            {
+                let place = hints.partition_point(|(_, hint)| hint.at < ghost.at);
+                hints.insert(place, (ghost.at - span.start, ghost));
+            }
             let runs = text_runs(kinds, &map, &hints, &mono, &theme);
             let blank = shown.trim_start().is_empty();
             let indent = if blank {
@@ -636,6 +654,7 @@ impl Editor {
             top,
             first,
             hidden,
+            gap,
             rows,
             sticky,
             thumb,
@@ -900,9 +919,29 @@ impl Editor {
                     }
                 }
                 let line = self.buffer.line_of(self.head());
+                if let Some(ghost) = &self.ghost
+                    && let Some(row) = layout.row(line)
+                {
+                    let y = layout.y(line);
+                    for (ix, text) in ghost.lines().enumerate().skip(1) {
+                        let origin = point(layout.text_x, y + height * ix as f32);
+                        let more = shape(text, colors.text_placeholder, window);
+                        let _ = more.paint(origin, height, window, cx);
+                    }
+                    let key = shape("Tab".into(), colors.text_muted, window);
+                    let origin =
+                        point(layout.text_x + row.shaped.width + layout.char_width * 2., y);
+                    let chip = Bounds::new(
+                        origin - point(px(5.), px(-2.)),
+                        size(key.width + px(10.), height - px(4.)),
+                    );
+                    window.paint_quad(fill(chip, colors.element).corner_radii(px(4.)));
+                    let _ = key.paint(origin, height, window, cx);
+                }
                 if carets
                     && focused
                     && let Some(row) = layout.row(line)
+                    && self.ghost.is_none()
                     && !self.debug.beside.iter().any(|(at, _)| *at == line)
                     && !self.proof.faults.iter().any(|(at, _)| *at == line)
                     && let Some(blame) = self.blame_at(line, cx)
@@ -2379,7 +2418,7 @@ impl Render for Editor {
             MoveUp => |this, _w, cx| this.motion(Up(1), false, cx),
             MoveDown => |this, _w, cx| this.motion(Down(1), false, cx),
             MoveWordLeft => |this, _w, cx| this.motion(WordLeft, false, cx),
-            MoveWordRight => |this, _w, cx| this.motion(WordRight, false, cx),
+            MoveWordRight => |this, _w, cx| if !this.accept_ghost(true, cx) { this.motion(WordRight, false, cx) },
             MoveHome => |this, _w, cx| this.motion(Home, false, cx),
             MoveEnd => |this, _w, cx| this.motion(End, false, cx),
             MoveStart => |this, _w, cx| this.motion(Start, false, cx),
@@ -2430,6 +2469,7 @@ impl Render for Editor {
             NewlineBelow => |this, _w, cx| this.newline_beside(false, cx),
             NewlineAbove => |this, _w, cx| this.newline_beside(true, cx),
             Indent => |this, _w, cx| if this.readonly { cx.propagate() } else { this.indent(cx) },
+            SuggestCode => |this, _w, cx| this.ask_ghost(true, cx),
             Outdent => |this, _w, cx| if this.readonly { cx.propagate() } else { this.outdent(cx) },
             MoveLineUp => |this, _w, cx| this.move_lines(false, cx),
             MoveLineDown => |this, _w, cx| this.move_lines(true, cx),
@@ -2516,6 +2556,7 @@ mod tests {
             at: 0,
             text: text.into(),
             after_caret,
+            ghost: false,
         };
         let (kind, name) = (hint(": u8", true), hint("a: ", false));
         let hints = [(1, &kind), (3, &name)];

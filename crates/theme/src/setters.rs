@@ -1,6 +1,10 @@
+use std::sync::atomic::Ordering::Relaxed;
+
 use gpui::{App, Pixels, SharedString, px};
 
-use crate::{Accent, ActiveTheme, Density, Scheme, Theme, ThemeMeta, ThemeRegistry, Themes};
+use crate::{
+    Accent, ActiveTheme, Density, HIGH_CONTRAST, Scheme, Theme, ThemeMeta, ThemeRegistry, Themes,
+};
 
 pub const MIN_FONT_SIZE: Pixels = px(10.);
 pub const MAX_FONT_SIZE: Pixels = px(22.);
@@ -27,6 +31,9 @@ fn dress(name: &str, accent: Accent, glass: Option<f32>, from: &Theme, cx: &App)
     next.density = from.density;
     next.glass = glass;
     next.apply_accent(accent);
+    if HIGH_CONTRAST.load(Relaxed) {
+        next.apply_contrast();
+    }
     if let Some(opacity) = glass {
         next.apply_glass(opacity);
     }

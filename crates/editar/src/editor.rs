@@ -2,6 +2,7 @@ pub mod buffer;
 pub mod color_picker;
 pub mod editorconfig;
 pub mod folds;
+pub mod ghost;
 pub mod syntax;
 pub mod view;
 
@@ -81,6 +82,7 @@ gpui::actions!(
         NewlineAbove,
         Indent,
         Outdent,
+        SuggestCode,
         MoveLineUp,
         MoveLineDown,
         DuplicateUp,
@@ -267,6 +269,9 @@ pub struct Editor {
     pub hunks: Vec<Hunk>,
     pub conflicts: Vec<Conflict>,
     pub completion: Option<Completion>,
+    pub ghost: Option<ghost::Ghost>,
+    ghost_version: usize,
+    ghost_task: Option<Task<()>>,
     pub popup: Option<Popup>,
     pub find: Option<FindBar>,
     pub vim: Option<crate::vim::Vim>,
@@ -362,6 +367,9 @@ impl Editor {
             reveal: None,
             drag: None,
             hunks: Vec::new(),
+            ghost: None,
+            ghost_version: 0,
+            ghost_task: None,
             completion: None,
             popup: None,
             find: None,
@@ -938,6 +946,7 @@ impl Editor {
         self.popup_task = None;
         self.popup = self.popup.take().filter(|popup| popup.signature);
         self.marked = None;
+        self.follow_ghost(cx);
         self.blink(cx);
         cx.notify();
     }
@@ -1621,7 +1630,7 @@ impl Editor {
     }
 
     pub fn indent(&mut self, cx: &mut Context<Self>) {
-        if self.accept_completion(cx) {
+        if self.accept_ghost(false, cx) || self.accept_completion(cx) {
             return;
         }
         if self.buffer.selections.iter().all(|selection| {
@@ -2137,7 +2146,10 @@ impl Editor {
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.completion.take().is_some() || self.popup.take().is_some() {
+        if self.completion.take().is_some()
+            || self.ghost.take().is_some()
+            || self.popup.take().is_some()
+        {
             self.completion_task = None;
         } else if self.find.take().is_some() {
             window.focus(&self.focus);

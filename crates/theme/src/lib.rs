@@ -26,7 +26,7 @@ pub use setters::{
 };
 pub use syntax::SyntaxColors;
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::atomic::AtomicBool};
 
 use gpui::{App, Global, Hsla, SharedString, rgb, rgba};
 
@@ -73,7 +73,59 @@ impl Themes {
     }
 }
 
+pub static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+pub static CALM: AtomicBool = AtomicBool::new(false);
+
 impl Theme {
+    pub(crate) fn apply_contrast(&mut self) {
+        let colors = &mut self.colors;
+        let (back, ink) = (colors.editor, contrast::readable_ink(colors.editor));
+        let clear = |color: &mut Hsla, least: f32| {
+            for _ in 0..20 {
+                if contrast::contrast_ratio(*color, back) >= least {
+                    break;
+                }
+                *color = mix(*color, ink, 0.15);
+            }
+        };
+        colors.text = ink;
+        for color in [
+            &mut colors.text_muted,
+            &mut colors.text_placeholder,
+            &mut colors.text_accent,
+            &mut colors.link,
+            &mut colors.icon,
+            &mut colors.icon_muted,
+            &mut colors.success,
+            &mut colors.warning,
+            &mut colors.danger,
+            &mut colors.info,
+            &mut colors.editor_line_number,
+            &mut colors.editor_active_line_number,
+            &mut self.syntax.keyword,
+            &mut self.syntax.function,
+            &mut self.syntax.type_name,
+            &mut self.syntax.string,
+            &mut self.syntax.number,
+            &mut self.syntax.comment,
+            &mut self.syntax.operator,
+            &mut self.syntax.punctuation,
+            &mut self.syntax.identifier,
+            &mut self.syntax.constant,
+        ] {
+            clear(color, 7.);
+        }
+        for color in [
+            &mut colors.text_disabled,
+            &mut colors.border,
+            &mut colors.border_variant,
+            &mut colors.border_focused,
+            &mut colors.grid_border,
+        ] {
+            clear(color, 3.);
+        }
+    }
+
     pub fn midnight() -> Self {
         themes::midnight()
     }

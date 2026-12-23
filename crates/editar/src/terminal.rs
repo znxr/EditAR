@@ -460,6 +460,14 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Self, String> {
+        let place = crate::remote::Place::of(&cwd).filter(|_| profile.program != "docker");
+        let (mut profile, mut command) = (profile, command);
+        if let Some(place) = place {
+            let (mut wire, there) = place.terminal(&cwd, command);
+            command = there;
+            profile.program = wire.remove(0);
+            profile.args = wire;
+        }
         let (events, mut incoming) = unbounded();
         let proxy = Proxy(events);
         let grid = Grid {

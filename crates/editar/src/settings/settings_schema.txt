@@ -39,6 +39,7 @@ terminal_width||Width of the terminal at the side, in pixels.
 git_details|Below;Right|Where a commit opens in the Git graph.
 graph_widths||Sizes you dragged in the Git graph.
 inline_values||Show the value of each variable next to the code while a program is paused.
+ai_completion|On;When I ask;Off|Complete code with AI while you type, with GitHub Copilot.
 inlay_hints||Show types and parameter names inside the code.
 semantic_colors||Let the language server refine the colors of the code.
 sticky_scroll||Keep the class or method you are in at the top.
@@ -49,6 +50,8 @@ cursor_style|Bar;Block;Underline|Shape of the cursor.
 cursor_blink||Make the cursor blink.
 active_line||Highlight the current line.
 match_brackets||Highlight the matching bracket.
+high_contrast||Raises the contrast of text, code and borders in any theme.
+reduce_motion||Panels, scrolling and other parts move at once, without animation.
 smooth_scroll||Glide when you use a mouse wheel.
 autocomplete||Suggest while you type.
 hover_info||Show types and documentation under the pointer.
@@ -63,6 +66,7 @@ proactive_limit||The most times per hour that the agent acts on its own.
 agent_tools||Let the agent see and control EditAR.
 custom_commands||Your own commands for the palette.
 restore_tabs||Open the files you had when you come back to a project.
+crash_reports||Offer to tell the developers when EditAR closes on its own. Nothing is sent without you.
 updates||Look for new versions of EditAR when it starts and every few hours.
 open_project|This window;New window|Where projects open.
 explorer_reveal||Select the open file in the explorer.
@@ -105,10 +109,17 @@ agent|@agents|Agent of the side panel.
 agent_connect||Connect to the agent when its panel opens.
 agent_share_file||Attach the open file to your messages.
 agent_thoughts||Keep the reasoning of the agent unfolded.
+agent_tests||Run the tests that use what the agent changed when it finishes.
 agent_notify||Tell you when the agent finishes or needs approval.
 agent_summary||Show the project, the plan and the changes next to a full width chat.
 agent_defaults||Model, mode and other choices for each agent.
 agents||Your own agents: a name and its command as a list.
+mcp||Services the agent can use, with the MCP protocol: a name and its command or url.
+work_summary||When the summary of your work opens and what it covers.
+icon_pack||Folder of the pack with the file icons. Empty uses those of EditAR.
+own_icons||Icons you changed: a file name, *.ending or folder/, and its picture.
+own_languages||Languages you add, with their file endings and how they look.
+tickets||Services with your tickets: github, jira, trello.
 servers||Language servers that are off.
 keymap||Shortcuts you changed.
 keymap_base|EditAR;VS Code;JetBrains;Zed|Shortcuts to start from.

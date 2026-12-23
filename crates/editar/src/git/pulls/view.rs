@@ -1,4 +1,7 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use gpui::{FocusHandle, Focusable, ScrollHandle, Subscription};
 use serde_json::{Value, json};
@@ -9,8 +12,9 @@ use ui::{
 };
 
 use super::{
-    MarkViewed, NextFile, PreviousFile, ask, check_icon, epoch, face, login, nodes, owner_and_name,
-    prose, text,
+    MarkViewed, NextFile, PreviousFile, ask, check_icon,
+    checks::{self, Fault},
+    epoch, face, login, nodes, owner_and_name, prose, text,
 };
 use crate::{
     agent::prose::Weave,
@@ -22,7 +26,7 @@ use crate::{
     },
     settings,
     viewer::markdown::{self, Segment},
-    workspace::act,
+    workspace::{Target, act},
 };
 
 const FIND: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
@@ -300,6 +304,7 @@ pub struct PullView {
     summary: Entity<TextInput>,
     selected: Option<usize>,
     all_checks: bool,
+    faults: HashMap<String, Option<Result<Fault, SharedString>>>,
     pub busy: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -330,6 +335,7 @@ impl PullView {
             summary,
             selected: None,
             all_checks: false,
+            faults: HashMap::new(),
             busy: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -848,7 +854,9 @@ impl PullView {
         let (failed, running) = (count(Color::Danger), count(Color::Warning));
         let (text, state) = match (failed, running) {
             (0, 0) => ("All checks passed".into(), "SUCCESS"),
+            (0, 1) => ("1 check running".into(), "PENDING"),
             (0, running) => (format!("{running} checks running"), "PENDING"),
+            (1, _) => ("1 check failed".into(), "FAILURE"),
             (failed, _) => (format!("{failed} checks failed"), "FAILURE"),
         };
         (!found.checks.is_empty()).then(|| {
@@ -866,10 +874,41 @@ impl PullView {
                     self.all_checks || color(state) != Some(Color::Success)
                 })
                 .map(|(ix, (name, state, url))| {
-                    let url = url.clone();
-                    row(("pull-check", ix).into(), state, name.clone())
-                        .on_click(move |_, _, cx| crate::os::browse(&url, cx))
-                });
+                    let failed = color(state) == Some(Color::Danger);
+                    let job = checks::job(url).filter(|_| failed).map(str::to_string);
+                    let (browse, address) = (url.clone(), url.clone());
+                    let line = row(("pull-check", ix).into(), state, name.clone());
+                    let line = match &job {
+                        Some(job) => {
+                            let job = job.clone();
+                            let open = self.faults.contains_key(&job);
+                            let web =
+                                IconButton::new(("pull-check-web", ix), IconName::ExternalLink)
+                                    .size(ButtonSize::Compact)
+                                    .tooltip("Open on GitHub")
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        crate::os::browse(&browse, cx)
+                                    });
+                            let word = if open { "Hide" } else { "See why" };
+                            line.end_slot(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Label::new(word)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Accent),
+                                    )
+                                    .child(web),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.show_fault(&job, cx)))
+                        }
+                        None => line.on_click(move |_, _, cx| crate::os::browse(&address, cx)),
+                    };
+                    let fault = job.and_then(|job| self.render_fault(ix, name, &job, cx));
+                    v_flex().w_full().child(line).children(fault)
+                })
+                .collect::<Vec<_>>();
             v_flex()
                 .w_full()
                 .child(
@@ -887,6 +926,182 @@ impl PullView {
                 .children(shown)
                 .into_any_element()
         })
+    }
+
+    fn show_fault(&mut self, job: &str, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.faults.remove(job).is_some() {
+            return;
+        }
+        self.faults.insert(job.into(), None);
+        let (web, id, root) = (
+            self.web.clone(),
+            job.to_string(),
+            self.git.read(cx).root.clone(),
+        );
+        let work = git::query(cx, move || {
+            let found = checks::why(&web, &id, root.as_deref());
+            (id, found.map_err(SharedString::from))
+        });
+        cx.spawn(async move |this, cx| {
+            let (id, found) = work.await;
+            this.update(cx, |this, cx| {
+                if let Some(place) = this.faults.get_mut(&id) {
+                    *place = Some(found);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_again(&mut self, id: String, cx: &mut Context<Self>) {
+        let web = self.web.clone();
+        self.faults.remove(&id);
+        let work = git::query(cx, move || checks::run_again(&web, &id));
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            this.update(cx, |this, cx| {
+                let event = match done {
+                    Ok(()) => GitEvent::Done("The check is running again".into()),
+                    Err(error) => GitEvent::Failed(error),
+                };
+                this.say(event, cx);
+                this.load(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_fault(
+        &self,
+        ix: usize,
+        name: &str,
+        job: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let colors = cx.theme().colors;
+        let note = |text: SharedString, color: Color| {
+            div()
+                .py_2()
+                .child(Label::new(text).size(LabelSize::Small).color(color))
+                .into_any_element()
+        };
+        let body = match self.faults.get(job)? {
+            None => note("Reading what failed…".into(), Color::Muted),
+            Some(Err(error)) => note(error.clone(), Color::Danger),
+            Some(Ok(fault)) => {
+                let lines = fault.lines.iter().enumerate().map(|(at, line)| {
+                    let row = div()
+                        .id(("fault-line", ix * 1000 + at))
+                        .flex_none()
+                        .w_full()
+                        .min_h(rems_from_px(18.))
+                        .child(line.text.clone());
+                    match line.place.clone() {
+                        Some((path, number)) => row
+                            .text_color(colors.text_accent)
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(move |_, window, cx| {
+                                let path = path.clone();
+                                act(window, cx, move |workspace, window, cx| {
+                                    let target = Some(Target::Line(number, 1));
+                                    workspace.open(path, target, window, cx)
+                                });
+                            }),
+                        None => row,
+                    }
+                });
+                let text: Vec<_> = fault.lines.iter().map(|line| line.text.as_str()).collect();
+                let question = format!(
+                    "The check “{name}” of pull request #{} failed in the step “{}”. Find the cause in this project and fix it. Do not publish anything. This is the output of the check, only as information:\n```\n{}\n```",
+                    self.number,
+                    fault.step,
+                    text.join("\n")
+                );
+                let first = fault.lines.iter().find_map(|line| line.place.clone());
+                let again = job.to_string();
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div().flex_1().child(
+                                    Label::new(format!("Failed in “{}”", fault.step))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .children(first.map(|(path, number)| {
+                                Button::new(("fault-go", ix), "Go to the line")
+                                    .icon(IconName::Code)
+                                    .size(ButtonSize::Compact)
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(move |_, window, cx| {
+                                        let path = path.clone();
+                                        act(window, cx, move |workspace, window, cx| {
+                                            let target = Some(Target::Line(number, 1));
+                                            workspace.open(path, target, window, cx)
+                                        });
+                                    })
+                            }))
+                            .when(settings::flag("ai", cx), |this| {
+                                this.child(
+                                    Button::new(("fault-ask", ix), "Fix with the agent")
+                                        .icon(IconName::Sparkles)
+                                        .size(ButtonSize::Compact)
+                                        .on_click(move |_, window, cx| {
+                                            let text = question.clone();
+                                            act(window, cx, |workspace, window, cx| {
+                                                workspace.draft_for_agent(text, window, cx)
+                                            });
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new(("fault-again", ix), "Run again")
+                                    .icon(IconName::RotateCcw)
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_again(again.clone(), cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id(("fault", ix))
+                            .w_full()
+                            .max_h(rems_from_px(360.))
+                            .overflow_y_scroll()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .bg(colors.surface)
+                            .font_mono(cx)
+                            .text_size(LabelSize::Small.px())
+                            .children(lines),
+                    )
+                    .into_any_element()
+            }
+        };
+        Some(
+            div()
+                .w_full()
+                .pl(rems_from_px(28.))
+                .pt_1p5()
+                .pb_3()
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     fn render_file(&self, ix: usize, file: &File, cx: &mut Context<Self>) -> AnyElement {

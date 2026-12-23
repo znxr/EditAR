@@ -82,6 +82,12 @@ impl Workspace {
             Item::Pull(view) => gpui::AnyView::from(view.clone())
                 .cached(full)
                 .into_any_element(),
+            Item::Ticket(view) => gpui::AnyView::from(view.clone())
+                .cached(full)
+                .into_any_element(),
+            Item::NewTicket(view) => gpui::AnyView::from(view.clone())
+                .cached(full)
+                .into_any_element(),
             Item::Graph(view) => gpui::AnyView::from(view.clone())
                 .cached(full)
                 .into_any_element(),
@@ -91,7 +97,9 @@ impl Workspace {
                 .into_any_element(),
             Item::Api(view) => view.clone().into_any_element(),
             Item::Toolbox(view) => view.clone().into_any_element(),
+            Item::Report(view) => view.clone().into_any_element(),
             Item::Themes(view) => view.clone().into_any_element(),
+            Item::Icons(view) => view.clone().into_any_element(),
             Item::Store(view) => view.clone().into_any_element(),
             Item::Import(view) => view.clone().into_any_element(),
             Item::Image(view) => view.clone().into_any_element(),
@@ -131,7 +139,15 @@ impl Workspace {
                             .max_w(rems_from_px(1000.))
                             .child(body),
                     ),
-                _ => div().flex_1().min_h_0().w_full().child(body),
+                _ => div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .when(cx.has_active_drag(), |this| {
+                        this.child(self.render_drop_zones(pane.at, cx))
+                    }),
             })
             .into_any_element()
     }

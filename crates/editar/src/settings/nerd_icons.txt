@@ -1,0 +1,90 @@
+e7a8 dea584 rs cargo.toml rust-toolchain.toml
+e73c ffbc03 py pyi pyw ipynb requirements.txt pyproject.toml
+e781 cbcb41 js mjs cjs
+e8ca 519aba ts mts cts d.ts tsconfig.json
+e7ba 20c2e3 jsx tsx
+e736 e44d26 html htm
+e749 42a5f5 css pcss
+e74b f55385 scss sass
+e758 42a5f5 less
+e73d a074c4 php phtml
+e73f f0483e blade.php artisan
+e627 00add8 go go.mod go.sum
+e739 e0463e rb gemfile rakefile gemspec erb
+e738 e76f00 java jar class
+e81b 7f52ff kt kts
+e755 e37933 swift
+e771 599eff c h
+e7a3 519aba cpp cc cxx hpp hh hxx
+e7b2 9b4f96 cs csproj sln
+e7a7 519aba fs fsx fsi
+e798 03589c dart pubspec.yaml
+e826 51a0cf lua
+e769 519aba pl pm
+e881 2266ba r rmd
+e737 cc3e44 scala sbt
+e777 a074c4 hs lhs cabal
+e7cd a074c4 ex exs heex
+e7b1 b83998 erl hrl
+e768 8dc149 clj cljs cljc edn
+e8ef f69a1b zig zon
+e841 f3d400 nim nims
+e84e e37933 ml mli
+e80d a270ba jl
+e73e 519aba md mdx markdown
+e80b cbcb41 json jsonc json5
+e8eb cc5b5b yml yaml
+e6b2 c57c4b toml
+e619 e37933 xml xsd xsl plist
+e7b0 458ee6 dockerfile docker-compose.yml docker-compose.yaml compose.yml compose.yaml dockerignore
+e702 f54d27 .gitignore .gitattributes .gitmodules .gitkeep .gitconfig
+e71e e8274b package.json package-lock.json .npmrc .npmignore
+e8ec 2c8ebb yarn.lock .yarnrc
+e76f eadcd1 bun.lock bun.lockb bunfig.toml
+e6a0 8dc149 vue
+e8b7 ff3e00 svelte
+e753 dd0031 angular.json
+e735 e23f7e astro
+e7f4 e535ab graphql gql
+e684 5a67d8 prisma
+e8bd 5f43e9 tf tfvars hcl
+f1105 7ebae4 nix flake.lock
+e7c5 43a047 vim vimrc
+e691 89e051 sh bash zsh fish
+e86c 4273ca ps1 psm1 bat cmd
+e706 dad8d8 sql db dump
+e7c4 0f80cc sqlite sqlite3 db3
+f023 bbbbbb lock composer.lock cargo.lock pnpm-lock.yaml
+f084 e3c58e key pem crt cer pub
+f03e a074c4 png jpg jpeg gif webp ico avif bmp
+f0721 ffb13b svg
+f031 ececec ttf otf woff woff2 eot
+f03d fd971f mp4 mkv mov webm avi
+f001 00afff mp3 wav flac ogg m4a aac
+f1c6 eca517 zip gz tar tgz 7z rar xz zst
+f1c1 b30b00 pdf
+f1c2 2b7cd3 doc docx odt
+f1c3 207245 xls xlsx ods
+eefc 89e051 csv tsv
+f0f6 89e051 txt license readme
+f4ed dddddd log
+f013 8a9aa8 env ini conf cfg .editorconfig .env.example properties
+e7f2 2bb0c4 gradle
+e794 dce3eb cmake cmakelists.txt
+e673 6d8086 makefile mk justfile
+e7ce 519aba elm
+e7ac c8c8c8 cr
+e775 4a9fbf groovy jenkinsfile
+e8a6 519aba sol
+e914 ffaff3 gleam
+e7ee 6d8086 gd godot tscn
+e8be 519aba tex bib
+e776 009639 nginx.conf
+e7d2 8080f2 .eslintrc .eslintrc.json eslint.config.js eslint.config.mjs
+e8ba 38bdf8 tailwind.config.js tailwind.config.ts
+e8d6 ffa800 vite.config.js vite.config.ts vitest.config.ts
+e8e3 519aba webpack.config.js
+e75d cbcb41 babel.config.js .babelrc
+e807 cc3e44 jest.config.js jest.config.ts
+e7eb e24329 .gitlab-ci.yml
+e7de 734f96 f90 f95 f03

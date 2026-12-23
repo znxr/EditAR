@@ -100,6 +100,49 @@ pub fn may_hold_tests(path: &Path) -> bool {
     }
 }
 
+pub fn uses(test: &Path, text: &str, changed: &Path) -> bool {
+    if test == changed {
+        return true;
+    }
+    let stem = |path: &Path| {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+    };
+    let common = ["mod", "lib", "main", "index", "__init__"];
+    let name = stem(changed).filter(|name| !common.contains(&name.as_str()));
+    let Some(name) = name.or_else(|| stem(changed.parent()?)) else {
+        return false;
+    };
+    let same = test.extension() == changed.extension();
+    if same
+        && changed.extension().is_some_and(|end| end == "go")
+        && test.parent() == changed.parent()
+    {
+        return true;
+    }
+    let own = stem(test).unwrap_or_default().to_lowercase();
+    let own = own.replace(".test", "").replace(".spec", "");
+    let own = own.trim_start_matches("test_").trim_end_matches("_test");
+    let lower = name.to_lowercase();
+    if own == lower || own.strip_suffix("test") == Some(&lower) {
+        return true;
+    }
+    let brings =
+        pattern!(r"^\s*(use|pub use|mod|import|from|export|\}\s*from)\b|\brequire|\bimport\(");
+    let mut lines = text.lines().filter(|line| brings.is_match(line));
+    lines.any(|line| {
+        line.split(|c: char| !c.is_alphanumeric() && !"_-.".contains(c))
+            .flat_map(|word| {
+                [
+                    word,
+                    word.rsplit('.').next().unwrap_or(word),
+                    word.split('.').next().unwrap_or(word),
+                ]
+            })
+            .any(|word| word == name)
+    })
+}
+
 pub fn read(path: &Path, text: &str) -> Vec<Found> {
     if !may_hold_tests(path) {
         return Vec::new();
@@ -1167,6 +1210,28 @@ mod tests {
             runner,
             dir: "/work".into(),
         }
+    }
+
+    #[test]
+    fn finds_what_a_change_touches() {
+        let uses = |test: &str, text: &str, changed: &str| {
+            super::uses(Path::new(test), text, Path::new(changed))
+        };
+        assert!(uses("a/test_shop.py", "", "a/shop.py"));
+        assert!(uses("t/ShopTest.php", "", "src/Shop.php"));
+        assert!(uses(
+            "t/cart.spec.ts",
+            "import { a } from '../src/shop'",
+            "src/shop.ts"
+        ));
+        assert!(uses(
+            "t/cart.test.ts",
+            "import { a } from '../shop'",
+            "shop/index.ts"
+        ));
+        assert!(uses("p/b_test.go", "", "p/a.go") && !uses("q/b_test.go", "", "p/a.go"));
+        assert!(uses("tests/all.rs", "use app::shop::Cart;", "src/shop.rs"));
+        assert!(!uses("t/cart.test.ts", "const shop = 1", "src/shop.ts"));
     }
 
     #[test]

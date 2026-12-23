@@ -1101,6 +1101,54 @@ static OTHERS: [Lang; 90] = [
     ),
 ];
 
+type Own = (serde_json::Value, Vec<&'static Lang>);
+
+static OWN: RwLock<Own> = RwLock::new((serde_json::Value::Null, Vec::new()));
+
+pub fn learn(wanted: &serde_json::Value) {
+    if OWN.read().is_ok_and(|own| own.0 == *wanted) {
+        return;
+    }
+    let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
+    let made = wanted
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, spec)| {
+            let text = |key: &str| keep(spec[key].as_str().unwrap_or_default());
+            let like =
+                Lang::built_in().find(|lang| lang.grammar.is_some() && spec["like"] == lang.name);
+            let files = spec["files"].as_array().into_iter().flatten();
+            let files: Vec<_> = files.filter_map(|file| file.as_str().map(keep)).collect();
+            let comment = match text("comment") {
+                "" => like.map_or(("", ""), |like| like.comment),
+                comment => comment.split_once(' ').unwrap_or((comment, "")),
+            };
+            let words = like.is_none().then(|| Words {
+                block: "",
+                quotes: "\"",
+                fold: false,
+                list: text("keywords"),
+                compiled: OnceLock::new(),
+            });
+            let lang: &'static Lang = Box::leak(Box::new(Lang {
+                name: keep(name),
+                id: keep(&crate::tickets::slug("", name)),
+                files: Box::leak(files.into_boxed_slice()),
+                comment,
+                grammar: like.and_then(|like| like.grammar),
+                queries: like.map_or(&[], |like| like.queries),
+                words,
+                compiled: OnceLock::new(),
+            }));
+            lang
+        });
+    let made = made.collect();
+    if let Ok(mut own) = OWN.write() {
+        *own = (wanted.clone(), made);
+    }
+}
+
 static ASSOCIATED: RwLock<Vec<(String, &'static Lang)>> = RwLock::new(Vec::new());
 
 pub fn associate(wanted: &serde_json::Value) {
@@ -1125,6 +1173,21 @@ pub fn name_of(id: &str) -> Option<&'static str> {
 
 impl Lang {
     pub fn all() -> impl Iterator<Item = &'static Lang> {
+        let own = OWN.read().map(|own| own.1.clone()).unwrap_or_default();
+        own.into_iter().chain(Self::built_in())
+    }
+
+    pub fn grown() -> impl Iterator<Item = &'static str> {
+        let mut names: Vec<_> = Self::built_in()
+            .filter(|lang| lang.grammar.is_some())
+            .map(|lang| lang.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        names.into_iter()
+    }
+
+    fn built_in() -> impl Iterator<Item = &'static Lang> {
         [&BLADE, &PHP, &HTML, &CSS, &JAVASCRIPT]
             .into_iter()
             .chain(&OTHERS)
@@ -1203,7 +1266,9 @@ impl Words {
                 )
             };
             let (open, close) = lang.comment;
-            let mut comments = vec![if close.is_empty() {
+            let mut comments = vec![if open.is_empty() {
+                r"\z.".into()
+            } else if close.is_empty() {
                 format!(r"{}[^\n]*", regex::escape(open))
             } else {
                 pair(open, close)
@@ -1294,6 +1359,7 @@ pub struct Symbol {
     pub name: String,
     pub function: bool,
     pub at: usize,
+    pub until: usize,
     pub depth: usize,
 }
 
@@ -1376,6 +1442,7 @@ fn symbol(rope: &Rope, node: Node, markup: bool) -> Option<Symbol> {
         name: name_text,
         function,
         at: name.start_byte(),
+        until: node.end_byte(),
         depth: 0,
     })
 }
@@ -1566,6 +1633,7 @@ impl Syntax {
                         .to_string(),
                     function: false,
                     at: name.start_byte(),
+                    until: 0,
                     depth: 0,
                 });
                 if let Some(mut found) = spec.or_else(|| symbol(rope, node, false)) {

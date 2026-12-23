@@ -485,7 +485,7 @@ impl Render for Tests {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let beside = settings::text("terminal_side", cx) == "Right";
-        let (running, counts) = (self.is_running(), self.counts());
+        let (running, counts) = (self.is_running(), self.counts(|_| true));
         let filters: Vec<_> = [State::Passed, State::Failed, State::Skipped]
             .into_iter()
             .map(|state| {

@@ -83,6 +83,15 @@ impl Rpc {
         cwd: &Path,
         framing: Framing,
     ) -> io::Result<(Self, UnboundedReceiver<Incoming>)> {
+        Self::spawn_with(command, cwd, framing, &[])
+    }
+
+    pub fn spawn_with(
+        command: &[impl AsRef<OsStr>],
+        cwd: &Path,
+        framing: Framing,
+        env: &[(String, String)],
+    ) -> io::Result<(Self, UnboundedReceiver<Incoming>)> {
         let command: Vec<&OsStr> = command.iter().map(AsRef::as_ref).collect();
         let skipped = command
             .first()
@@ -104,10 +113,15 @@ impl Rpc {
         } else {
             crate::guard::command(program)
         };
-        let mut child = { start }
+        let mut start = start;
+        if framing == Framing::Lines {
+            start.env("EDITAR_HERE", "1");
+        }
+        let mut child = start
             .args(args)
             .current_dir(cwd)
             .envs(set)
+            .envs(env.iter().map(|(key, value)| (key, value)))
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .stdin(Stdio::piped())

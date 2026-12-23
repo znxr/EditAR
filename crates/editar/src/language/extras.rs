@@ -34,6 +34,7 @@ pub struct Hint {
     pub at: usize,
     pub text: String,
     pub after_caret: bool,
+    pub ghost: bool,
 }
 
 pub fn kind_of(name: &str) -> Option<Kind> {
@@ -189,6 +190,7 @@ impl Editor {
                             at: this.buffer.from_lsp(&hint["position"]),
                             text: label(hint),
                             after_caret: hint["kind"] != 2,
+                            ghost: false,
                         })
                         .filter(|hint| !hint.text.is_empty())
                         .collect();

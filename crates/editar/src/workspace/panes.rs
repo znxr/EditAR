@@ -16,7 +16,36 @@ pub(super) struct Shown<'a> {
     pub active: usize,
     pub pinned: usize,
     pub tabs: &'a ScrollHandle,
+    pub at: usize,
     pub current: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    Whole,
+    Tab(usize),
+    Edge(bool),
+}
+
+#[derive(Clone)]
+pub(super) struct DraggedTab {
+    pub ix: usize,
+    pub title: SharedString,
+    pub icon: IconName,
+    pub color: Color,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .font_ui(cx)
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .elevation_1(cx)
+            .child(Icon::new(self.icon).size(IconSize::Small).color(self.color))
+            .child(Label::new(self.title.clone()).size(LabelSize::Small))
+    }
 }
 
 pub(super) struct Panes {
@@ -58,6 +87,7 @@ impl Workspace {
                 active: self.active,
                 pinned: self.pinned,
                 tabs: &self.tabs,
+                at: ix,
                 current: true,
             };
         }
@@ -67,6 +97,7 @@ impl Workspace {
             active: pane.active,
             pinned: pane.pinned,
             tabs: &pane.tabs,
+            at: ix,
             current: false,
         }
     }
@@ -134,7 +165,40 @@ impl Workspace {
             self.add_pane();
             return self.add_editor(twin, window, cx);
         }
-        self.send_to_pane(true, window, cx);
+        self.send_to_pane(true, None, window, cx);
+    }
+
+    pub(super) fn drop_tab(
+        &mut self,
+        tab: usize,
+        to: usize,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if tab >= self.items.len() {
+            return;
+        }
+        if let Place::Edge(stacked) = place {
+            if self.pane_count() >= MOST {
+                return self.toast(format!("{MOST} groups is the most"), false, cx);
+            }
+            if self.items.len() > 1 || self.is_split() {
+                self.panes.stacked = stacked;
+            }
+            self.activate(tab, window, cx);
+            return self.send_to_pane(true, Some(to), window, cx);
+        }
+        let mut from = tab;
+        if to != self.panes.at {
+            self.activate(tab, window, cx);
+            self.send_to_pane(false, Some(to), window, cx);
+            from = self.active;
+        }
+        if let Place::Tab(spot) = place {
+            let (first, last) = self.tab_limits(from);
+            self.move_tab(from, spot.clamp(first, last), cx);
+        }
     }
 
     pub(super) fn go_beside(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,6 +215,7 @@ impl Workspace {
     pub(super) fn send_to_pane(
         &mut self,
         fresh: bool,
+        to: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -160,11 +225,14 @@ impl Workspace {
         let item = self.items.remove(self.active);
         self.pinned -= (self.active < self.pinned) as usize;
         self.active = self.active.min(self.items.len().saturating_sub(1));
-        let (from, emptied) = (self.panes.at, self.items.is_empty());
+        let (mut from, emptied) = (self.panes.at, self.items.is_empty());
         if fresh || !self.is_split() {
+            self.turn_to_pane(to.unwrap_or(from), window, cx);
             self.add_pane();
+            from += (self.panes.at <= from) as usize;
         } else {
-            self.turn_to_pane((from + 1) % self.pane_count(), window, cx);
+            let next = (from + 1) % self.pane_count();
+            self.turn_to_pane(to.unwrap_or(next), window, cx);
         }
         let path = item.path(cx);
         let same = self
@@ -283,6 +351,49 @@ impl Workspace {
         for twin in twins {
             twin.update(cx, |twin, cx| twin.mirror(editor, cx));
         }
+    }
+
+    pub(super) fn render_drop_zones(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let shade = cx.theme().colors.accent.opacity(0.18);
+        let (split, stacked) = (self.is_split(), self.panes.stacked);
+        let zone = |id: &'static str, place: Place| {
+            div()
+                .id(id)
+                .absolute()
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(shade))
+                .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+                    this.drop_tab(tab.ix, at, place, window, cx)
+                }))
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                zone("drop-whole", Place::Whole)
+                    .top_0()
+                    .left_0()
+                    .w(relative(if split && stacked { 1. } else { 0.75 }))
+                    .h(relative(if split && !stacked { 1. } else { 0.75 })),
+            )
+            .when(!split || !stacked, |this| {
+                this.child(
+                    zone("drop-right", Place::Edge(false))
+                        .top_0()
+                        .right_0()
+                        .w(relative(0.25))
+                        .h_full(),
+                )
+            })
+            .when(!split || stacked, |this| {
+                this.child(
+                    zone("drop-down", Place::Edge(true))
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(if split { 1. } else { 0.75 }))
+                        .h(relative(0.25)),
+                )
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {

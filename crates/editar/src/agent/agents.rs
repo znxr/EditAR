@@ -20,7 +20,7 @@ struct Agent {
 
 const ADAPTER_ONLY: &str = "adapter-only";
 
-const AGENTS: [Agent; 4] = [
+const AGENTS: [Agent; 5] = [
     Agent {
         name: "Claude Code",
         package: "@agentclientprotocol/claude-agent-acp",
@@ -34,6 +34,13 @@ const AGENTS: [Agent; 4] = [
         command: &["codex-acp"],
         local: Some(("codex", "CODEX_PATH")),
         detail: "OpenAI. Uses your Codex login or API key.",
+    },
+    Agent {
+        name: crate::copilot::AGENT,
+        package: "@github/copilot-language-server",
+        command: &["copilot-language-server", "--acp"],
+        local: None,
+        detail: "GitHub. Uses your Copilot account.",
     },
     Agent {
         name: "Gemini CLI",
