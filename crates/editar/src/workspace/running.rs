@@ -182,6 +182,35 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn sign_in_agent(
+        &mut self,
+        name: String,
+        mut line: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bottom = true;
+        self.dock = Dock::Terminal;
+        let profile = Profile {
+            name: format!("Sign in to {name}"),
+            program: line.remove(0),
+            args: line,
+        };
+        let view = self.terminals.update(cx, |terminals, cx| {
+            let (title, home) = (Some(profile.name.clone()), Some(crate::os::home()));
+            terminals.open(title, Some(profile), home, None, window, cx)
+        });
+        if let Some(view) = view {
+            cx.subscribe(&view, |this, _, event, cx| {
+                if matches!(event, TerminalEvent::Closed) {
+                    this.agent.update(cx, |agent, cx| agent.signed_in(cx));
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub fn open_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         self.bottom = true;
         self.dock = Dock::Terminal;

@@ -2859,6 +2859,7 @@ impl RequestView {
             cx.new(|cx| {
                 let mut editor = Editor::new(None, &text, None, git, cx);
                 editor.set_language(json_lang(), cx);
+                editor.suggests = false;
                 editor
             })
         };

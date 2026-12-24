@@ -300,12 +300,12 @@ impl Tests {
         self.lay_out(cx);
     }
 
-    fn counts(&self, wanted: impl Fn(&File) -> bool) -> [usize; 5] {
+    fn counts(&self, wanted: impl Fn(&File, &Test) -> bool) -> [usize; 5] {
         let mut out = [0; 5];
-        for file in self.files.iter().filter(|file| wanted(file)) {
+        for file in &self.files {
             for (ix, test) in file.tests.iter().enumerate() {
                 let whole = !test.inner && file.tests.get(ix + 1).is_some_and(|next| next.inner);
-                out[test.state as usize] += !whole as usize;
+                out[test.state as usize] += (!whole && wanted(file, test)) as usize;
             }
         }
         out
@@ -399,7 +399,7 @@ impl Tests {
         if self.run.is_some() || self.wanted.is_some() {
             return Some(Verdict::Running);
         }
-        let [_, _, passed, _, failed] = self.counts(|file| files.contains(&file.path));
+        let [_, _, passed, _, failed] = self.counts(|file, _| files.contains(&file.path));
         Some(match self.took {
             None => Verdict::Stopped,
             Some(_) if self.broken && failed == 0 || passed + failed == 0 => Verdict::Broken,
@@ -407,12 +407,95 @@ impl Tests {
         })
     }
 
-    pub fn failures(&self) -> String {
+    pub fn run_for_agent(
+        &mut self,
+        scope: &str,
+        path: PathBuf,
+        text: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self
+            .roots
+            .iter()
+            .any(|(_, root)| !crate::trust::allows(root))
+        {
+            return Err(crate::trust::BLOCKED.into());
+        }
+        if self.is_working() {
+            return Err("Other tests are running. Use scope “result” to wait for them.".into());
+        }
+        let scope = match scope {
+            "using" => {
+                self.prove(vec![path], cx);
+                return Ok(());
+            }
+            "failed" => Scope::Failed,
+            "file" => Scope::File(path),
+            "test" => find::read(&path, text)
+                .into_iter()
+                .find(|test| test.name == name)
+                .map(|test| Scope::Test(path, test.group, test.name))
+                .ok_or("There is no test with that name in the file")?,
+            _ => Scope::All,
+        };
+        (self.last, self.took) = (None, None);
+        self.start(scope, false, cx);
+        Ok(())
+    }
+
+    fn is_working(&self) -> bool {
+        self.proving.is_some() || self.wanted.is_some() || self.run.is_some()
+    }
+
+    pub fn report(&self) -> Option<Result<String, String>> {
+        if self.is_working() {
+            return None;
+        }
+        let Some((scope, _)) = &self.last else {
+            return Some(Err("There were no tests to run.".into()));
+        };
+        let wanted = |file: &File, test: &Test| match scope {
+            Scope::Files(files) => files.contains(&file.path),
+            Scope::File(path) => *path == file.path,
+            Scope::Test(path, group, name) => {
+                *path == file.path && *group == test.found.group && *name == test.found.name
+            }
+            _ => true,
+        };
+        let counts = self.counts(wanted);
+        let (passed, failed) = (
+            counts[State::Passed as usize],
+            counts[State::Failed as usize],
+        );
+        if matches!(scope, Scope::Files(files) if files.is_empty()) {
+            return Some(Ok("No test uses that file.".into()));
+        }
+        if failed == 0 && (self.broken || passed == 0) {
+            let from = self.lines.len().saturating_sub(60);
+            return Some(Err(format!(
+                "The tests could not run:\n{}",
+                self.lines[from..].join("\n")
+            )));
+        }
+        Some(Ok(format!(
+            "{passed} passed, {failed} failed.\n\n{}",
+            self.failures(wanted)
+        )))
+    }
+
+    pub fn all_failures(&self) -> String {
+        self.failures(|_, _| true)
+    }
+
+    fn failures(&self, wanted: impl Fn(&File, &Test) -> bool) -> String {
         let all = self
             .files
             .iter()
             .flat_map(|file| file.tests.iter().map(move |test| (file, test)));
-        let failed = all.filter(|(_, test)| test.state == State::Failed).take(10);
+        let failed = all
+            .filter(|(file, test)| test.state == State::Failed && wanted(file, test))
+            .take(10);
         failed
             .map(|(file, test)| {
                 let detail: String = test.detail.chars().take(1500).collect();
@@ -620,7 +703,7 @@ impl Tests {
         if !self.scanned {
             self.look(cx);
         }
-        let counts = self.counts(|_| true);
+        let counts = self.counts(|_, _| true);
         let failed = counts[State::Failed as usize];
         if failed > 0 {
             if self.side == Side::Result {

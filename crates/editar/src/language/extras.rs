@@ -205,6 +205,7 @@ impl Editor {
 
     pub fn refresh_extras(&mut self, cx: &mut Context<Self>) {
         self.enriched = None;
+        self.forget_lenses();
         cx.notify();
     }
 
@@ -261,7 +262,7 @@ impl Editor {
     }
 }
 
-fn places(calls: &Value, incoming: bool) -> Vec<Value> {
+pub fn places(calls: &Value, incoming: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for call in calls.as_array().into_iter().flatten() {
         let other = &call[if incoming { "from" } else { "to" }];

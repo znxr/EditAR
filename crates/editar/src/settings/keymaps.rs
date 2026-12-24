@@ -130,6 +130,7 @@ editor::Rename | editor.action.rename | editor::Rename | RenameElement
 editor::CodeActions | editor.action.quickFix | editor::ToggleCodeActions | ShowIntentionActions
 editor::Format | editor.action.formatDocument editor.action.formatDocument.none | editor::Format | ReformatCode
 editor::FormatWith | editor.action.formatDocument.multiple | |
+editor::FormatSelection | editor.action.formatSelection | editor::FormatSelections |
 editor::GoToBracket | editor.action.jumpToBracket | editor::MoveToEnclosingBracket | EditorMatchBrace
 editor::NextChange | editor.action.dirtydiff.next workbench.action.editor.nextChange | editor::GoToHunk | VcsShowNextChangeMarker
 editor::PreviousChange | editor.action.dirtydiff.previous workbench.action.editor.previousChange | editor::GoToPreviousHunk | VcsShowPrevChangeMarker

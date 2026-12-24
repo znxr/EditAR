@@ -48,6 +48,20 @@ pub enum Source {
 impl Source {
     pub const ALL: [Self; 3] = [Self::GitHub, Self::Jira, Self::Trello];
 
+    pub fn names_branch(self, key: &str, branch: &str) -> bool {
+        let (key, branch) = (key.to_lowercase(), branch.to_lowercase());
+        if self != Source::Jira {
+            let start = format!("{}-", key.trim_start_matches('#'));
+            return branch.split('/').any(|part| part.starts_with(&start));
+        }
+        branch.match_indices(&key).any(|(at, _)| {
+            let before = branch[..at].chars().next_back();
+            let after = branch[at + key.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric)
+                && !after.is_some_and(|one| one.is_ascii_digit())
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::GitHub => "GitHub Issues",
@@ -446,7 +460,7 @@ impl Account {
                     (name.split_once('/').map_or(name, |(_, name)| name), false)
                 }
             };
-            if self.names_branch(key, name) && !branches.iter().any(|(one, _)| one == name) {
+            if self.source.names_branch(key, name) && !branches.iter().any(|(one, _)| one == name) {
                 branches.push((name.into(), local));
             }
         }
@@ -490,20 +504,6 @@ impl Account {
         });
         out.sort_by_key(|one| one.pull.is_none());
         out
-    }
-
-    fn names_branch(&self, key: &str, branch: &str) -> bool {
-        let (key, branch) = (key.to_lowercase(), branch.to_lowercase());
-        if self.source != Source::Jira {
-            let start = format!("{}-", key.trim_start_matches('#'));
-            return branch.split('/').any(|part| part.starts_with(&start));
-        }
-        branch.match_indices(&key).any(|(at, _)| {
-            let before = branch[..at].chars().next_back();
-            let after = branch[at + key.len()..].chars().next();
-            !before.is_some_and(char::is_alphanumeric)
-                && !after.is_some_and(|one| one.is_ascii_digit())
-        })
     }
 
     pub fn find(&self, id: &str) -> Result<Found, String> {
@@ -1671,9 +1671,9 @@ mod tests {
         );
         let keys = json!({ "site": "http://x", "email": "a@example.com", "token": "t" });
         let jira = Account::from_keys(Source::Jira, &keys).unwrap();
-        assert!(jira.names_branch("WEB-1", "feature/web-1-fix"));
-        assert!(!jira.names_branch("WEB-1", "WEB-12-other"));
-        assert!(!jira.names_branch("WEB-1", "NEWWEB-1"));
+        assert!(jira.source.names_branch("WEB-1", "feature/web-1-fix"));
+        assert!(!jira.source.names_branch("WEB-1", "WEB-12-other"));
+        assert!(!jira.source.names_branch("WEB-1", "NEWWEB-1"));
     }
 
     #[test]

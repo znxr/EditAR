@@ -186,6 +186,8 @@ pub fn defaults() -> Value {
         "graph_widths": {},
         "sticky_scroll": true,
         "inlay_hints": true,
+        "code_lens": true,
+        "linked_tags": true,
         "ai_completion": "Off",
         "inline_values": true,
         "semantic_colors": true,

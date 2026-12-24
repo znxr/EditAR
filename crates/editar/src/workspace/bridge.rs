@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use gpui::{Context, Focusable, Global, Task, Window, WindowHandle};
+use gpui::{AppContext, Context, Focusable, Global, Task, Window, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{Panel, Target, Workspace};
@@ -23,6 +23,21 @@ const PLACE: &str = "EDITAR_BRIDGE";
 const KEY: &str = "EDITAR_BRIDGE_KEY";
 
 const READ: &[(&str, &str, &str)] = &[
+    (
+        "trace_route",
+        "Which code and which database tables an HTTP route uses, followed through controllers, services and models. Without url it lists the routes of the project. Reads Laravel, Express, Nest, Next, FastAPI, Flask, Django, Rails, Spring, Go and similar.",
+        r#"{"type":"object","properties":{"method":{"type":"string","description":"GET if missing"},"url":{"type":"string","description":"Path or full address, for example /orders/5"}}}"#,
+    ),
+    (
+        "ci_failures",
+        "Why the checks of the last pushed commit of this branch failed on GitHub: the step and the lines of the log that matter.",
+        r#"{"type":"object","properties":{}}"#,
+    ),
+    (
+        "current_ticket",
+        "The ticket (GitHub Issues, Jira or Trello) of the current branch, or the one open in EditAR, with its description and comments. It only reads.",
+        r#"{"type":"object","properties":{}}"#,
+    ),
     (
         "debug_state",
         "What EditAR's debugger shows now: why it is paused, the stack, the local values, the breakpoints and the last output.",
@@ -40,8 +55,8 @@ const READ: &[(&str, &str, &str)] = &[
     ),
     (
         "code_navigation",
-        "Semantic navigation with the language server: exact definition, references, implementations, hover types or the symbols of a file. More precise than text search. The file is opened if needed.",
-        r#"{"type":"object","properties":{"kind":{"type":"string","enum":["definition","references","implementation","hover","symbols"]},"path":{"type":"string"},"line":{"type":"integer","description":"From 1"},"column":{"type":"integer","description":"From 1"}},"required":["kind","path"]}"#,
+        "Semantic navigation with the language server: exact definition, references, implementations, hover types, the symbols of a file, who calls a function (callers), what it calls (calls), or symbols of the whole project by name (project_symbols, which needs query and no path). More precise than text search. The file is opened if needed.",
+        r#"{"type":"object","properties":{"kind":{"type":"string","enum":["definition","references","implementation","hover","symbols","callers","calls","project_symbols"]},"query":{"type":"string"},"path":{"type":"string"},"line":{"type":"integer","description":"From 1"},"column":{"type":"integer","description":"From 1"}},"required":["kind"]}"#,
     ),
     (
         "git_status",
@@ -76,6 +91,26 @@ const READ: &[(&str, &str, &str)] = &[
 ];
 
 const ACT: &[(&str, &str, &str)] = &[
+    (
+        "rename_symbol",
+        "Rename a function, class, variable or other symbol everywhere it is used, with the language server. Much safer than replacing text: it follows imports and leaves equal names of other things alone. The files are saved.",
+        r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","description":"From 1"},"column":{"type":"integer","description":"From 1, on the symbol"},"new_name":{"type":"string"}},"required":["path","line","column","new_name"]}"#,
+    ),
+    (
+        "move_file",
+        "Move or rename a file or folder of the project and update the imports that point to it, with the language server. Use it instead of mv. The files are saved.",
+        r#"{"type":"object","properties":{"path":{"type":"string"},"to":{"type":"string","description":"New path, with the name"}},"required":["path","to"]}"#,
+    ),
+    (
+        "quick_fix",
+        "Fixes the language server offers: import what is missing, fix a warning, organize imports. With path and line it lists the ones of that line; without line, the ones for the whole file. Call it again with one of those titles to apply it.",
+        r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","description":"From 1"},"title":{"type":"string","description":"Exact title of the fix to apply"}},"required":["path"]}"#,
+    ),
+    (
+        "run_tests",
+        "Run the tests of the project and wait for the result, with the error of each one that fails. using runs only the tests that use a file, the best way to check a change. The user sees it in the tests panel. Works with Rust, Go, Python, JavaScript, TypeScript and PHP.",
+        r#"{"type":"object","properties":{"scope":{"type":"string","enum":["all","failed","file","using","test","result"],"description":"result waits for tests already running"},"path":{"type":"string","description":"For file, using and test"},"name":{"type":"string","description":"Name of the test, for test"}},"required":["scope"]}"#,
+    ),
     (
         "debug_breakpoint",
         "Set or remove a breakpoint in EditAR's debugger. With condition it stops only when that expression is true; with log it prints and does not stop.",
@@ -206,7 +241,8 @@ fn tool_in(title: &str) -> Option<&str> {
 
 pub fn is_quiet(title: &str) -> bool {
     tool_in(title).is_some_and(|name| {
-        READ.iter().any(|(own, ..)| *own == name)
+        READ.iter()
+            .any(|(own, ..)| *own == name && name != "current_ticket")
             || ["open_file", "show_diff", "notify"].contains(&name)
     })
 }
@@ -376,7 +412,7 @@ fn answer(key: &str, message: &Value, cx: &mut gpui::App) -> Task<Option<Value>>
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "editar", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "You are running inside EditAR, the user's code editor. These tools see and control it. Prefer them over the shell when they fit: problems for errors, code_navigation for definitions and references, open_file to show code, run_in_terminal for servers, debug_breakpoint and debug_start to find why something fails by looking at real values, send_request for HTTP calls. Your answers are shown as Markdown with pictures: to show the user an image, write ![what it is](/absolute/path.png) on its own line.",
+            "instructions": "You are running inside EditAR, the user's code editor. These tools see and control it. Prefer them over the shell when they fit: problems for errors, code_navigation for definitions, references and callers, rename_symbol and move_file instead of editing every use, quick_fix for imports, run_tests after a change, open_file to show code, run_in_terminal for servers, debug_breakpoint and debug_start to find why something fails by looking at real values, send_request for HTTP calls. Your answers are shown as Markdown with pictures: to show the user an image, write ![what it is](/absolute/path.png) on its own line.",
         }),
         "ping" => json!({}),
         "tools/list" => {
@@ -420,14 +456,14 @@ fn answer(key: &str, message: &Value, cx: &mut gpui::App) -> Task<Option<Value>>
     Task::ready(reply(result))
 }
 
-type Done = Result<String, String>;
+pub(super) type Done = Result<String, String>;
 
 fn pretty(value: Value) -> Done {
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
 
 impl Workspace {
-    fn place(&self, args: &Value) -> Result<PathBuf, String> {
+    pub(super) fn place(&self, args: &Value) -> Result<PathBuf, String> {
         let path = args["path"]
             .as_str()
             .filter(|path| !path.is_empty())
@@ -484,6 +520,13 @@ impl Workspace {
                 });
             }
             "send_request" => return self.request_for_agent(args, window, cx),
+            "rename_symbol" => return self.rename_for_agent(args, window, cx),
+            "move_file" => return self.move_for_agent(args, window, cx),
+            "quick_fix" => return self.fix_for_agent(args, window, cx),
+            "run_tests" => return self.test_for_agent(args, cx),
+            "trace_route" => return self.trace_for_agent(args, cx),
+            "ci_failures" => return self.checks_for_agent(cx),
+            "current_ticket" => return self.ticket_for_agent(cx),
             _ => {}
         }
         let mut run = || -> Done {
@@ -712,7 +755,7 @@ impl Workspace {
         Task::ready(run())
     }
 
-    fn keep_agent(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_agent(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.right {
             window.focus(&self.talker().focus_handle(cx));
         }
@@ -725,21 +768,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<Done> {
         let kind = args["kind"].as_str().unwrap_or_default().to_string();
+        if kind == "project_symbols" {
+            return self.symbols_for_agent(args["query"].as_str().unwrap_or_default(), cx);
+        }
         let path = match self.place(args) {
             Ok(path) => path,
             Err(error) => return Task::ready(Err(error)),
-        };
-        let fresh = self.editor_for(&path, cx).is_none();
-        if fresh {
-            self.open(path.clone(), None, window, cx);
-            self.keep_agent(window, cx);
-        }
-        let Some(lsp) = self
-            .owner_of(&path)
-            .map(|folder| folder.lsp.clone())
-            .or(self.lsp.clone())
-        else {
-            return Task::ready(Err("No project is open".into()));
         };
         let (capability, method) = match kind.as_str() {
             "references" => ("referencesProvider", "textDocument/references"),
@@ -750,30 +784,18 @@ impl Workspace {
         };
         let point = |key: &str| args[key].as_u64().unwrap_or(1).max(1) - 1;
         let params = json!({ "textDocument": { "uri": lsp::uri(&path) }, "position": { "line": point("line"), "character": point("column") }, "context": { "includeDeclaration": true } });
+        let work = if ["callers", "calls"].contains(&kind.as_str()) {
+            let calls = self.calls_for_agent(path, params, kind == "callers", window, cx);
+            cx.background_spawn(async move { Ok(vec![json!(calls.await?)]) })
+        } else {
+            let replies = self.ask_servers(path, capability, method, params, window, cx);
+            cx.background_spawn(async move {
+                Ok::<_, String>(replies.await?.into_iter().map(|(_, reply)| reply).collect())
+            })
+        };
         cx.spawn(async move |this, cx| {
-            let mut tries = 0;
-            let requests = loop {
-                let requests = cx
-                    .update(|cx| lsp::request(&path, &lsp, capability, method, params.clone(), cx))
-                    .map_err(|error| error.to_string())?;
-                if !requests.is_empty() || tries >= 40 {
-                    break requests;
-                }
-                tries += 1;
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
-            };
-            if requests.is_empty() {
-                return Err(
-                    "No language server for this file offers that. Search the text instead.".into(),
-                );
-            }
             let mut out = Vec::new();
-            for (_, reply) in requests {
-                let Ok(reply) = reply.await else {
-                    continue;
-                };
+            for reply in work.await? {
                 if kind == "hover" {
                     let content = &reply["contents"];
                     let parts = content
@@ -899,6 +921,8 @@ mod tests {
                 && is_quiet("mcp__editar__open_file")
                 && !is_quiet("mcp__editar__run_in_terminal")
                 && !is_quiet("mcp__editar__set_setting")
+                && !is_quiet("mcp__editar__current_ticket")
+                && !is_quiet("mcp__editar__rename_symbol")
                 && !is_quiet("problems")
         );
         assert_eq!(

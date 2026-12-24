@@ -336,6 +336,7 @@ pub struct Lsp {
     reported: Instant,
     linting: HashMap<&'static str, Option<PathBuf>>,
     complained: HashSet<String>,
+    pulls: HashMap<PathBuf, gpui::Task<()>>,
 }
 
 impl EventEmitter<LspEvent> for Lsp {}
@@ -414,6 +415,7 @@ impl Lsp {
             reported: Instant::now(),
             linting: HashMap::new(),
             complained: HashSet::new(),
+            pulls: HashMap::new(),
         }
     }
 
@@ -850,7 +852,7 @@ impl Lsp {
         self.working.retain(|one| one.server != *name);
         self.diagnostics
             .values_mut()
-            .for_each(|servers| drop(servers.remove(name)));
+            .for_each(|servers| forget(servers, name));
         self.paused = false;
         let languages: Vec<_> = self
             .documents
@@ -925,10 +927,112 @@ impl Lsp {
                 .notify("textDocument/didOpen", open_params(name, &path, &document));
         }
         self.documents.insert(path.clone(), document);
+        self.pull(&path, cx);
         self.lint(&path, cx);
     }
 
-    pub fn change(&mut self, path: &Path, version: usize, rope: Rope, changes: Vec<Value>) {
+    fn pull(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let sources = self.providers(path, "diagnosticProvider");
+        if sources.is_empty() {
+            return;
+        }
+        let own = path.to_path_buf();
+        let task = cx.spawn(async move |this, cx| {
+            let timer = cx.background_executor().clone();
+            timer.timer(Duration::from_millis(300)).await;
+            for (name, rpc) in sources {
+                for wait in [1, 3, 0] {
+                    let params = json!({ "textDocument": { "uri": uri(&own) } });
+                    let reply = rpc.request("textDocument/diagnostic", params).await;
+                    let done = this.update(cx, |this, cx| {
+                        let Ok(reply) = &reply else {
+                            return false;
+                        };
+                        if reply["items"].is_array() {
+                            let found = found(&name, &reply["items"]);
+                            let all = this.diagnostics.entry(own.clone()).or_default();
+                            all.insert(pulled(&name), found);
+                            cx.emit(LspEvent::Diagnostics);
+                            cx.notify();
+                        }
+                        true
+                    });
+                    if done.unwrap_or(true) || wait == 0 {
+                        break;
+                    }
+                    timer.timer(Duration::from_secs(wait)).await;
+                }
+            }
+        });
+        self.pulls.insert(path.into(), task);
+    }
+
+    fn pull_all(&mut self, cx: &mut Context<Self>) {
+        for path in self.documents.keys().cloned().collect::<Vec<_>>() {
+            self.pull(&path, cx);
+        }
+    }
+
+    pub fn is_starting(&self, language: &str) -> bool {
+        self.servers.values().any(|server| {
+            server.capabilities.is_none() && server.languages.iter().any(|id| id == language)
+        })
+    }
+
+    pub fn wake(
+        &mut self,
+        path: &Path,
+        lang: &'static Lang,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let fresh = !self.documents.contains_key(path);
+        if fresh {
+            self.open(path.into(), lang, Rope::from_str(text), cx);
+        }
+        fresh
+    }
+
+    pub fn movers(&self, kind: &str, path: &Path) -> Vec<Rpc> {
+        let folder = path.is_dir();
+        let fits = |server: &Server| {
+            let all = server.capabilities.as_ref()?;
+            let filters = all["workspace"]["fileOperations"][kind]["filters"].as_array()?;
+            Some(filters.iter().any(|filter| {
+                let pattern = &filter["pattern"];
+                let kind = pattern["matches"].as_str();
+                let mut globs = ignore::gitignore::GitignoreBuilder::new(&self.root);
+                let _ = globs.add_line(None, pattern["glob"].as_str().unwrap_or("**"));
+                kind.is_none_or(|kind| (kind == "folder") == folder)
+                    && globs
+                        .build()
+                        .is_ok_and(|globs| globs.matched(path, folder).is_ignore())
+            }))
+        };
+        self.servers
+            .values()
+            .filter(|server| fits(server) == Some(true))
+            .map(|server| server.rpc.clone())
+            .collect()
+    }
+
+    pub fn runs(&self, name: &SharedString, command: &str) -> bool {
+        let all = self
+            .servers
+            .get(name)
+            .and_then(|one| one.capabilities.as_ref());
+        all.and_then(|all| all["executeCommandProvider"]["commands"].as_array())
+            .is_some_and(|all| all.iter().any(|one| one == command))
+    }
+
+    pub fn change(
+        &mut self,
+        path: &Path,
+        version: usize,
+        rope: Rope,
+        changes: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.documents.get_mut(path) else {
             return;
         };
@@ -954,6 +1058,7 @@ impl Lsp {
                 }),
             );
         }
+        self.pull(path, cx);
     }
 
     pub fn saved(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -965,10 +1070,12 @@ impl Lsp {
                 );
             }
         }
+        self.pull_all(cx);
         self.lint(path, cx);
     }
 
     pub fn close(&mut self, path: &Path) {
+        self.pulls.remove(path);
         if let Some(document) = self.documents.remove(path) {
             for (_, server) in self.ready(document.lang.id) {
                 server.rpc.notify(
@@ -1233,6 +1340,7 @@ impl Lsp {
                     .notify("textDocument/didOpen", open_params(name, path, document));
             }
         }
+        self.pull_all(cx);
     }
 
     fn receive(&mut self, name: &SharedString, event: Incoming, cx: &mut Context<Self>) {
@@ -1242,14 +1350,8 @@ impl Lsp {
                     let Some(path) = params["uri"].as_str().and_then(from_uri) else {
                         return;
                     };
-                    let items = params["diagnostics"].as_array().into_iter().flatten().map(|item| Diagnostic {
-                        range: item["range"].clone(),
-                        severity: item["severity"].as_u64().unwrap_or(1),
-                        message: item["message"].as_str().unwrap_or_default().to_string().into(),
-                        source: item["source"].as_str().unwrap_or(name).to_string().into(),
-                        raw: item.clone(),
-                    });
-                    self.diagnostics.entry(path).or_default().insert(name.clone(), items.collect());
+                    let items = found(name, &params["diagnostics"]);
+                    self.diagnostics.entry(path).or_default().insert(name.clone(), items);
                     cx.emit(LspEvent::Diagnostics);
                     cx.notify();
                 }
@@ -1285,7 +1387,14 @@ impl Lsp {
                         cx.emit(LspEvent::ApplyEdit(params["edit"].clone()));
                         json!({ "applied": true })
                     }
-                    "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
+                    "workspace/diagnostic/refresh" => {
+                        let this = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            this.update(cx, |this, cx| this.pull_all(cx)).ok();
+                        });
+                        Value::Null
+                    }
+                    "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" | "workspace/codeLens/refresh" => {
                         cx.emit(LspEvent::Refresh);
                         Value::Null
                     }
@@ -1312,12 +1421,38 @@ impl Lsp {
                     self.failed.insert(name.clone(), last);
                 }
                 for servers in self.diagnostics.values_mut() {
-                    servers.remove(name);
+                    forget(servers, name);
                 }
                 cx.notify();
             }
         }
     }
+}
+
+fn pulled(name: &str) -> SharedString {
+    format!("{name} (asked)").into()
+}
+
+fn forget(servers: &mut HashMap<SharedString, Vec<Diagnostic>>, name: &str) {
+    servers.remove(name);
+    servers.remove(&pulled(name));
+}
+
+fn found(server: &str, items: &Value) -> Vec<Diagnostic> {
+    let items = items.as_array().into_iter().flatten();
+    items
+        .map(|item| Diagnostic {
+            range: item["range"].clone(),
+            severity: item["severity"].as_u64().unwrap_or(1),
+            message: item["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+                .into(),
+            source: item["source"].as_str().unwrap_or(server).to_string().into(),
+            raw: item.clone(),
+        })
+        .collect()
 }
 
 pub fn strings(value: &Value) -> Option<Vec<String>> {
@@ -1363,12 +1498,18 @@ fn folders(root: &Path) -> Value {
     json!([{ "uri": uri(root), "name": root.file_name().unwrap_or_default().to_string_lossy() }])
 }
 
+fn lenses() -> Value {
+    let on = json!({ "enable": true });
+    json!({ "enable": true, "run": on, "debug": { "enable": false }, "implementations": on, "references": { "adt": on, "enumVariant": { "enable": false }, "method": on, "trait": on } })
+}
+
 fn configuration(root: &Path, cx: &App) -> Value {
     let script = json!({
         "includeInlayParameterNameHints": "literals",
         "includeInlayFunctionParameterTypeHints": true,
         "includeInlayEnumMemberValueHints": true,
     });
+    let counted = json!({ "enabled": true, "showOnAllFunctions": true });
     let schema = |file: &str, url: &str| json!({ "fileMatch": [file], "url": url });
     let mut all = json!({
         "css": { "validate": true, "lint": { "unknownAtRules": "ignore" } },
@@ -1390,8 +1531,9 @@ fn configuration(root: &Path, cx: &App) -> Value {
             "codeAction": { "disableRuleComment": { "enable": true, "location": "separateLine" }, "showDocumentation": { "enable": true } },
             "codeActionOnSave": { "enable": false, "mode": "all" },
         },
-        "typescript": { "inlayHints": script },
-        "javascript": { "inlayHints": script },
+        "typescript": { "inlayHints": script, "referencesCodeLens": counted, "implementationsCodeLens": counted },
+        "javascript": { "inlayHints": script, "referencesCodeLens": counted },
+        "rust-analyzer": { "lens": lenses() },
         "gopls": { "semanticTokens": true, "hints": { "parameterNames": true, "constantValues": true, "rangeVariableTypes": true } },
         "stylelint": { "validate": ["css", "scss", "less", "postcss"] },
     });
@@ -1424,6 +1566,7 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
         "workspaceFolders": folders(root),
         "initializationOptions": {
             "provideFormatter": true,
+            "lens": lenses(),
             "handledSchemaProtocols": ["file", "http", "https"],
             "embeddedLanguages": { "css": true, "javascript": true },
             "storagePath": settings::data_dir().join("intelephense"),
@@ -1439,6 +1582,9 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
                 "symbol": {},
                 "inlayHint": { "refreshSupport": true },
                 "semanticTokens": { "refreshSupport": true },
+                "codeLens": { "refreshSupport": true },
+                "diagnostics": { "refreshSupport": true },
+                "fileOperations": { "willRename": true, "didRename": true },
                 "didChangeWatchedFiles": { "dynamicRegistration": true },
             },
             "window": { "workDoneProgress": true },
@@ -1472,6 +1618,9 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
                     "augmentsSyntaxTokens": true,
                 },
                 "formatting": {},
+                "rangeFormatting": {},
+                "codeLens": {},
+                "diagnostic": { "relatedDocumentSupport": false },
                 "rename": {},
                 "codeAction": {
                     "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["quickfix", "refactor", "source"] } },
@@ -1479,6 +1628,7 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
                     "dataSupport": true,
                 },
             },
+            "experimental": { "commands": { "commands": ["rust-analyzer.showReferences", "rust-analyzer.runSingle"] } },
         },
     });
     let own = &settings::of(root, "server_settings", cx)[registry_name(server)];

@@ -1,28 +1,46 @@
-use std::{ops::Range, time::Duration};
+use std::{ops::Range, path::PathBuf, time::Duration};
 
 use gpui::Context;
 use serde_json::{Value, json};
 
 use super::{Editor, EditorEvent};
-use crate::{copilot, git::writer, language::extras::Hint, settings};
+use crate::{
+    copilot,
+    git::writer,
+    language::{extras::Hint, lsp},
+    settings,
+};
 
 const PAUSE: Duration = Duration::from_millis(90);
 const LARGEST: usize = 600_000;
 
 pub struct Ghost {
     at: usize,
-    pub text: String,
+    text: String,
+    tail: String,
+    rest: usize,
+    place: usize,
     item: Value,
 }
 
 impl Ghost {
-    pub fn hint(&self) -> Hint {
-        Hint {
-            at: self.at,
-            text: self.lines().next().unwrap_or_default(),
+    pub fn hints(&self) -> Vec<Hint> {
+        let first = self.text.split('\n').next().unwrap_or_default();
+        let split = first.len().min(self.place);
+        let after = first.get(split + self.tail.len()..).unwrap_or_default();
+        [
+            (self.at, &first[..split]),
+            (self.at + self.tail.len(), after),
+        ]
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(at, text)| Hint {
+            at,
+            text: text.replace('\t', "    "),
             after_caret: true,
             ghost: true,
-        }
+        })
+        .collect()
     }
 
     pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
@@ -30,15 +48,11 @@ impl Ghost {
     }
 }
 
-fn missing(text: &str, before: &str, after: &str) -> Option<String> {
-    let text = text.replace("\r\n", "\n");
-    let left = text.strip_prefix(before)?;
-    let left = if after.is_empty() {
-        left
-    } else {
-        left.strip_suffix(after)?
-    };
-    (!left.trim().is_empty()).then(|| left.to_string())
+fn place(text: &str, tail: &str) -> Option<usize> {
+    let first = text.split('\n').next()?;
+    let place = first.rfind(tail).or_else(|| text.rfind(tail))?;
+    let new = text[..place].trim().len() + text[place + tail.len()..].trim().len();
+    (new > 0).then_some(place)
 }
 
 fn first_word(text: &str) -> usize {
@@ -54,11 +68,16 @@ fn first_word(text: &str) -> usize {
 }
 
 impl Editor {
-    fn closers(&self, at: usize) -> String {
-        let end = self.buffer.line_end(self.buffer.line_of(at));
-        let tail = self.buffer.slice(at..end).to_string();
-        let only = !tail.is_empty() && tail.chars().all(|c| ")]}\"'`;,>".contains(c));
-        if only { tail } else { String::new() }
+    fn fit_ghost(&self, mut ghost: Ghost) -> Option<Ghost> {
+        let line = self.buffer.line_end(self.buffer.line_of(ghost.at));
+        let end = line.saturating_sub(ghost.rest).max(ghost.at);
+        ghost.tail = self.buffer.slice(ghost.at..end).to_string();
+        ghost.place = place(&ghost.text, &ghost.tail)?;
+        Some(ghost)
+    }
+
+    pub fn ghost_rows(&self) -> usize {
+        self.ghost.as_ref().map_or(1, |ghost| ghost.lines().count())
     }
 
     pub fn follow_ghost(&mut self, cx: &mut Context<Self>) {
@@ -70,11 +89,7 @@ impl Editor {
                 .then(|| self.buffer.slice(ghost.at..head).to_string())?;
             ghost.text = ghost.text.strip_prefix(&typed)?.to_string();
             ghost.at = head;
-            let tail = self.closers(head);
-            if edited && !tail.is_empty() {
-                ghost.text = ghost.text.strip_suffix(&tail).unwrap_or(&ghost.text).into();
-            }
-            (!ghost.text.trim().is_empty()).then_some(ghost)
+            self.fit_ghost(ghost)
         });
         self.ghost_task = None;
         self.ghost = kept;
@@ -93,14 +108,19 @@ impl Editor {
             .vim
             .as_ref()
             .is_some_and(|vim| vim.mode != crate::vim::Mode::Insert);
-        let Some(path) = self.path.clone().filter(|path| {
-            !resting
-                && !self.readonly
-                && self.buffer.len() < LARGEST
-                && !writer::is_secret(&path.to_string_lossy())
-        }) else {
+        let secret = |path: &PathBuf| writer::is_secret(&path.to_string_lossy());
+        if resting
+            || self.readonly
+            || !self.suggests
+            || self.buffer.len() >= LARGEST
+            || self.path.as_ref().is_some_and(secret)
+        {
             return;
-        };
+        }
+        let uri = self
+            .path
+            .as_deref()
+            .map_or_else(|| format!("untitled:Untitled-{}", cx.entity_id()), lsp::uri);
         if !copilot::is_on(cx) {
             if asked {
                 cx.emit(EditorEvent::Message(
@@ -123,26 +143,35 @@ impl Editor {
                 let language = this.buffer.lang.id;
                 let text = (&this.buffer.rope, version);
                 copilot::shared(cx).update(cx, |copilot, cx| {
-                    copilot.suggest((&path, language), text, params, cx)
+                    copilot.suggest((uri, language), text, params, cx)
                 })
             });
             let Ok(Some(reply)) = reply else {
                 return;
             };
-            let Ok(reply) = reply.await else {
-                return;
-            };
+            let reply = reply.await;
             this.update(cx, |this, cx| {
-                if this.buffer.version == version && this.head() == head {
-                    this.ghost = this.read_ghost(head, &reply["items"][0]);
-                    if let Some(ghost) = &this.ghost {
-                        let shown = json!({ "item": ghost.item });
-                        copilot::shared(cx)
-                            .read(cx)
-                            .notify("textDocument/didShowCompletion", shown);
-                    }
-                    cx.notify();
+                if this.buffer.version != version || this.head() != head {
+                    return;
                 }
+                let items = reply.as_ref().ok().and_then(|reply| reply["items"].as_array());
+                let found = items
+                    .and_then(|items| items.iter().find_map(|item| this.read_ghost(head, item)));
+                let last = match (&reply, &found) {
+                    (Err(error), _) => error.clone(),
+                    (_, Some(_)) => "Suggested something".into(),
+                    _ => "Nothing to suggest".into(),
+                };
+                copilot::shared(cx).update(cx, |copilot, _| copilot.last = last.into());
+                this.ghost = found;
+                if let Some(ghost) = &this.ghost {
+                    let shown = json!({ "item": ghost.item });
+                    copilot::shared(cx)
+                        .read(cx)
+                        .notify("textDocument/didShowCompletion", shown);
+                    this.hide_hover(cx);
+                }
+                cx.notify();
             })
             .ok();
         }));
@@ -150,15 +179,15 @@ impl Editor {
 
     fn read_ghost(&self, head: usize, item: &Value) -> Option<Ghost> {
         let range: Range<usize> = self.buffer.lsp_range(&item["range"]);
-        let (before, after) = (range.start.min(head)..head, head..range.end.max(head));
-        let text = missing(
-            item["insertText"].as_str()?,
-            &self.buffer.slice(before).to_string(),
-            &self.buffer.slice(after).to_string(),
-        )?;
-        Some(Ghost {
+        let before = self.buffer.slice(range.start.min(head)..head).to_string();
+        let text = item["insertText"].as_str()?.replace("\r\n", "\n");
+        let line = self.buffer.line_end(self.buffer.line_of(head));
+        self.fit_ghost(Ghost {
             at: head,
-            text,
+            text: text.strip_prefix(&before)?.to_string(),
+            tail: String::new(),
+            rest: line.saturating_sub(range.end.max(head)),
+            place: 0,
             item: item.clone(),
         })
     }
@@ -170,13 +199,14 @@ impl Editor {
         else {
             return false;
         };
-        let size = if word {
-            first_word(&ghost.text)
+        let size = if word && ghost.place > 0 {
+            first_word(&ghost.text).min(ghost.place)
         } else {
             ghost.text.len()
         };
         let text = ghost.text[..size].to_string();
         let whole = size == ghost.text.len();
+        let over = if whole { ghost.tail.len() } else { 0 };
         if whole {
             copilot::shared(cx).read(cx).run(&ghost.item["command"]);
         } else {
@@ -184,7 +214,9 @@ impl Editor {
         }
         self.completion = None;
         self.completion_task = None;
-        self.each(true, cx, |_, selection| (selection.range(), text.clone()));
+        self.each(true, cx, |_, selection| {
+            (selection.head..selection.head + over, text.clone())
+        });
         true
     }
 }
@@ -194,14 +226,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_what_is_missing() {
-        assert_eq!(
-            missing("  return a + b\r\n}", "  return ", "").as_deref(),
-            Some("a + b\n}")
-        );
-        assert_eq!(missing("f(a, b)", "f(", ")").as_deref(), Some("a, b"));
-        assert_eq!(missing("g(a)", "f(", ")"), None);
-        assert_eq!(missing("f(", "f(", ""), None);
+    fn finds_what_is_already_there() {
+        assert_eq!(place("a + b\n}", ""), Some(5));
+        assert_eq!(place("a, b)", ")"), Some(4));
+        assert_eq!(place("$a as $b) {\n    f($a);\n}", ")"), Some(8));
+        assert_eq!(place("\n    1,\n];", "]"), Some(8));
+        assert_eq!(place("a", ")"), None);
+        assert_eq!(place(")", ")"), None);
         assert_eq!(first_word(" total + 1"), 6);
         assert_eq!(first_word("(a)"), 1);
         assert_eq!(first_word("\n  end"), 6);

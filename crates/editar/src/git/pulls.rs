@@ -1,5 +1,5 @@
 pub mod card;
-mod checks;
+pub mod checks;
 mod create;
 pub mod view;
 

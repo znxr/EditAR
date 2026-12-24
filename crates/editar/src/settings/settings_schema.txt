@@ -41,6 +41,8 @@ graph_widths||Sizes you dragged in the Git graph.
 inline_values||Show the value of each variable next to the code while a program is paused.
 ai_completion|On;When I ask;Off|Complete code with AI while you type, with GitHub Copilot.
 inlay_hints||Show types and parameter names inside the code.
+code_lens||Show how many places use each function or type next to it, when the language server knows.
+linked_tags||Change the closing tag while you edit the opening one, and the other way around.
 semantic_colors||Let the language server refine the colors of the code.
 sticky_scroll||Keep the class or method you are in at the top.
 sticky_lines||The most lines that sticky scroll can pin.

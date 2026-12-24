@@ -117,7 +117,7 @@ def run(*command, cwd=None):
     return subprocess.run([program, *command[1:]], cwd=cwd or WORK, check=True)
 
 
-def start(folder):
+def start(folder, **more):
     global app
     for name in ("config", "state", "data", "cache"):
         os.environ[f"XDG_{name.upper()}_HOME"] = str(BASE / name)
@@ -129,6 +129,7 @@ def start(folder):
         "git_auto_fetch": 0,
         "agent_open": False,
         "updates": False,
+        **more,
     }
     for name, value in (("config/editar/settings.json", settings), ("state/editar/state.json", {"trusted": [str(folder)]})):
         path = BASE / name
@@ -341,6 +342,93 @@ def routes():
     stop()
 
 
+PROBE = """
+import json, os, subprocess, sys, threading
+OUT = os.environ["PROBE_OUT"]
+CALLS = [
+    ("rename_symbol", {"path": "src/price.rs", "line": 1, "column": 8, "new_name": "sum_all"}),
+    ("code_navigation", {"kind": "callers", "path": "src/price.rs", "line": 1, "column": 8}),
+    ("move_file", {"path": "src/price.rs", "to": "src/money.rs"}),
+    ("run_tests", {"scope": "all"}),
+    ("trace_route", {}),
+]
+
+def drive(server):
+    env = {**os.environ, **{one["name"]: one["value"] for one in server["env"]}}
+    pipe = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, encoding="utf-8")
+    answers = {}
+    for ix, (name, arguments) in enumerate(CALLS):
+        pipe.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ix, "method": "tools/call", "params": {"name": name, "arguments": arguments}}) + "\\n")
+        pipe.stdin.flush()
+        answers[name] = json.loads(pipe.stdout.readline())
+    with open(OUT + ".part", "w", encoding="utf-8") as file:
+        json.dump(answers, file, indent=1)
+    os.replace(OUT + ".part", OUT)
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message or "method" not in message:
+        continue
+    result = {}
+    if message["method"] == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    if message["method"] == "session/new":
+        result = {"sessionId": "s"}
+        own = next(one for one in message["params"]["mcpServers"] if one["name"] == "editar")
+        threading.Timer(60, drive, [own]).start()
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+
+
+def tools():
+    folder = WORK / "tools"
+    save("tools/Cargo.toml", '[package]\nname = "tools"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
+    save("tools/src/price.rs", "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n")
+    save("tools/src/main.rs", "mod price;\n\nfn main() {\n    println!(\"{}\", price::total(1, 2));\n}\n\n#[test]\nfn adds() {\n    assert_eq!(price::total(1, 2), 3);\n}\n")
+    save("probe.py", PROBE)
+    os.environ["PROBE_OUT"] = str(OUT / "tools.json")
+    start(folder, agent="Probe", agents={"Probe": [sys.executable, str(WORK / "probe.py")]}, agent_open=True)
+    open_file("main.rs", 4)
+    done = made("tools.json", 300)
+    shot("tools-1-done")
+    if check("tools: the agent gets its answers", done):
+        text = (OUT / "tools.json").read_text(encoding="utf-8")
+        (SHOTS / "tools.json").write_text(text, encoding="utf-8")
+        answers = json.loads(text)
+        main = (folder / "src/main.rs").read_text(encoding="utf-8")
+        check("tools: a symbol is renamed everywhere", main.count("sum_all(1, 2)") == 2)
+        check("tools: a file moves and its uses follow", (folder / "src/money.rs").exists() and "mod money;" in main)
+        check("tools: the tests run", "1 passed, 0 failed" in answers["run_tests"]["result"]["content"][0]["text"])
+    is_open("after the tools")
+    stop()
+
+
+def catalog():
+    start(WORK)
+    for name, program in (("goose", "goose"), ("dirac", "dirac")):
+        command("agent catalog")
+        time.sleep(8)
+        press("a", control=True)
+        write(name)
+        shot(f"catalog-{name}-1-found")
+        press("Enter", wait=3)
+        shot(f"catalog-{name}-2-asks")
+        press("Enter")
+        receipt = BASE / f"data/editar/agents/acp-{program}/editar.json"
+        limit = time.time() + 240
+        while time.time() < limit and not receipt.exists():
+            time.sleep(1)
+        time.sleep(2)
+        shot(f"catalog-{name}-3-installed")
+        check(f"catalog: {name} is installed", receipt.exists())
+    press("Enter", wait=1)
+    command("toggle agent")
+    time.sleep(20)
+    shot("catalog-4-connected")
+    is_open("after the catalog")
+    stop()
+
+
 class Jira(BaseHTTPRequestHandler):
     asked = []
     status = {"name": "To do", "statusCategory": {"key": "new"}}
@@ -503,6 +591,8 @@ def main():
     routes()
     pulls()
     tickets()
+    tools()
+    catalog()
     remote()
     print(f"{len(failures)} failed")
     sys.exit(bool(failures))

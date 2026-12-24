@@ -331,6 +331,8 @@ fn simple(
             "inlay_hints",
             json!(!matches!(value.as_str()?, "off")),
         )]),
+        "editor.codeLens" => yes("code_lens"),
+        "editor.linkedEditing" => yes("linked_tags"),
         "editor.semanticHighlighting.enabled" => yes("semantic_colors"),
         "editor.stickyScroll.enabled" => yes("sticky_scroll"),
         "editor.stickyScroll.maxLineCount" => {

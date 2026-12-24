@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod catalog;
 pub mod prose;
 mod summary;
 
@@ -41,6 +42,32 @@ use crate::{
 };
 use agents::Install;
 use prose::{Page, Spot, Weave};
+
+fn sign_in_line(command: &[String], method: &Value) -> Vec<String> {
+    let mut line = catalog::variables(&method["env"]);
+    let own = command.first().is_some_and(|first| first == "env") as usize;
+    let given = command[own..]
+        .iter()
+        .take_while(|part| own == 1 && part.contains('='))
+        .count();
+    line.splice(0..0, command[own..own + given].iter().cloned());
+    if !line.is_empty() {
+        line.insert(0, "env".into());
+    }
+    line.extend(command[own + given..].iter().cloned());
+    line.extend(
+        method["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|one| Some(one.as_str()?.to_string())),
+    );
+    line
+}
+
+fn asks_trust(text: &str) -> bool {
+    text.contains("Workspace Trust Required") && text.contains("--trust")
+}
 
 const DIFF_LINES: usize = 60;
 const COLUMN: Pixels = px(820.);
@@ -204,7 +231,8 @@ pub struct AgentPanel {
     unrolled: [bool; 3],
     summary_scroll: gpui::ScrollHandle,
     commands: Vec<(String, String)>,
-    logins: Vec<(String, SharedString)>,
+    logins: Vec<(String, SharedString, Option<Vec<String>>)>,
+    trusting: bool,
     files: Vec<PathBuf>,
     active: Option<(PathBuf, Option<String>, (usize, usize))>,
     use_active: bool,
@@ -293,6 +321,7 @@ impl AgentPanel {
             summary_scroll: gpui::ScrollHandle::new(),
             commands: Vec::new(),
             logins: Vec::new(),
+            trusting: false,
             files: Vec::new(),
             active: None,
             use_active: settings::flag("agent_share_file", cx),
@@ -307,6 +336,9 @@ impl AgentPanel {
     }
 
     fn installed(&mut self, cx: &mut Context<Self>) {
+        if self.rpc.is_some() && agents::state(&Self::name(cx), cx) == Install::Removing {
+            (self.rpc, self.session, self.phase) = (None, None, Phase::Idle);
+        }
         if self.phase == Phase::Installing {
             match agents::state(&Self::name(cx), cx) {
                 Install::Ready => {
@@ -689,7 +721,7 @@ impl AgentPanel {
             return self.push(Entry::Issue(text.into()), cx);
         }
         let name = Self::name(cx);
-        let Some(command) = agents::command(&name, cx) else {
+        let Some(mut command) = agents::command(&name, cx) else {
             if agents::is_managed(&name, cx) {
                 self.phase = Phase::Installing;
                 agents::install(&name, cx);
@@ -705,6 +737,10 @@ impl AgentPanel {
             return;
         };
         self.logins.clear();
+        if std::mem::take(&mut self.trusting) {
+            let at = command.iter().position(|part| part == "acp");
+            command.insert(at.unwrap_or(command.len()), "--trust".into());
+        }
         let (rpc, mut events) = match Rpc::spawn(&command, &self.root, Framing::Lines) {
             Ok(started) => started,
             Err(error) => {
@@ -743,7 +779,7 @@ impl AgentPanel {
             json!({
                 "protocolVersion": 1,
                 "clientInfo": { "name": "editar", "title": "EditAR", "version": env!("CARGO_PKG_VERSION") },
-                "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false },
+                "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false, "auth": { "terminal": true } },
             }),
         );
         cx.spawn(async move |this, cx| {
@@ -765,11 +801,15 @@ impl AgentPanel {
                             .as_array()
                             .into_iter()
                             .flatten()
+                            .filter(|method| method["type"] != "env_var")
                             .filter_map(|method| {
                                 let id = method["id"].as_str()?;
+                                let own = (method["type"] == "terminal")
+                                    .then(|| sign_in_line(&command, method));
                                 Some((
                                     id.to_string(),
                                     method["name"].as_str().unwrap_or(id).to_string().into(),
+                                    own,
                                 ))
                             })
                             .collect();
@@ -1768,7 +1808,7 @@ impl AgentPanel {
             })
             .when(failed, |this| {
                 this.child(button("proof-fix", "Fix").on_click(cx.listener(|this, _, window, cx| {
-                    let failures = this.tests.read(cx).failures();
+                    let failures = this.tests.read(cx).all_failures();
                     let text = format!("These tests fail after your changes. Find out if the code or the test is wrong and fix it.\n\n{failures}");
                     this.draft(text, window, cx);
                 })))
@@ -2164,6 +2204,7 @@ impl AgentPanel {
             Entry::Issue(text) => {
                 let copied = text.to_string();
                 let (limit, running) = (is_limit(text), self.session.is_some());
+                let trust = asks_trust(text) && !running;
                 let (tone, icon, color) = if limit {
                     (colors.warning, IconName::Clock, Color::Warning)
                 } else {
@@ -2204,13 +2245,24 @@ impl AgentPanel {
                                             this.prompt("Continue where you left off.".into(), cx);
                                             this.queued.extend(waiting);
                                         }))
+                                } else if trust {
+                                    Button::new("agent-trust", "Trust this folder")
+                                        .icon(IconName::Shield)
+                                        .size(ButtonSize::Compact)
+                                        .tooltip("This agent asks once per folder. It will be able to read, change and run what is inside")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trusting = true;
+                                            this.entries.remove(ix);
+                                            this.list.splice(ix..ix + 1, 0);
+                                            this.signed_in(cx);
+                                        }))
                                 } else {
                                     Button::new("agent-retry", "Try again")
                                         .icon(IconName::RotateCcw)
                                         .size(ButtonSize::Compact)
                                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                                 })
-                                .when(!running && !limit, |this| {
+                                .when(!running && !limit && !trust, |this| {
                                     this.child(
                                         Button::new("agent-reinstall", "Reinstall agent")
                                             .icon(IconName::Download)
@@ -2240,6 +2292,13 @@ impl AgentPanel {
                     .child(body),
             )
             .into_any_element()
+    }
+
+    pub fn signed_in(&mut self, cx: &mut Context<Self>) {
+        if self.phase == Phase::Idle && self.session.is_none() {
+            self.rpc = None;
+            self.retry(cx);
+        }
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -3083,29 +3142,41 @@ impl AgentPanel {
                 .flex_wrap()
                 .pb_2()
                 .gap_1p5()
-                .children(self.logins.iter().enumerate().map(|(ix, (id, name))| {
-                    let id = id.clone();
-                    Button::new(("agent-login", ix), name.clone())
-                        .icon(IconName::Key)
-                        .size(ButtonSize::Compact)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let Some(rpc) = this.rpc.clone() else {
-                                return;
-                            };
-                            this.phase = Phase::Starting;
-                            let reply = rpc.request("authenticate", json!({ "methodId": id }));
-                            cx.spawn(async move |this, cx| {
-                                let reply = reply.await;
-                                this.update(cx, |this, cx| match reply {
-                                    Ok(_) => this.open_session(None, cx),
-                                    Err(error) => this.fail(error, cx),
-                                })
-                                .ok();
-                            })
-                            .detach();
-                            cx.notify();
-                        }))
-                }))
+                .children(
+                    self.logins
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, (id, name, line))| {
+                            let (id, line) = (id.clone(), line.clone());
+                            Button::new(("agent-login", ix), name.clone())
+                                .icon(IconName::Key)
+                                .size(ButtonSize::Compact)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(line) = line.clone() {
+                                        let name = Self::name(cx);
+                                        return act(window, cx, |workspace, window, cx| {
+                                            workspace.sign_in_agent(name, line, window, cx)
+                                        });
+                                    }
+                                    let Some(rpc) = this.rpc.clone() else {
+                                        return;
+                                    };
+                                    this.phase = Phase::Starting;
+                                    let reply =
+                                        rpc.request("authenticate", json!({ "methodId": id }));
+                                    cx.spawn(async move |this, cx| {
+                                        let reply = reply.await;
+                                        this.update(cx, |this, cx| match reply {
+                                            Ok(_) => this.open_session(None, cx),
+                                            Err(error) => this.fail(error, cx),
+                                        })
+                                        .ok();
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                }))
+                        }),
+                )
         })
     }
 
@@ -3841,7 +3912,7 @@ impl Render for AgentPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{inside, is_limit};
+    use super::{asks_trust, inside, is_limit};
     use std::path::Path;
 
     #[test]
@@ -3854,6 +3925,14 @@ mod tests {
             !is_limit("The agent could not start: no such file")
                 && !is_limit("The answer reached the token limit.")
         );
+    }
+
+    #[test]
+    fn knows_when_an_agent_wants_trust() {
+        assert!(asks_trust(
+            "Invalid request: Workspace Trust Required: /a is not trusted. Start the ACP server with --trust"
+        ));
+        assert!(!asks_trust("Authentication required"));
     }
 
     #[test]

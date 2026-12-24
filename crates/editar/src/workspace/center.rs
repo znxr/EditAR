@@ -100,6 +100,7 @@ impl Workspace {
             Item::Report(view) => view.clone().into_any_element(),
             Item::Themes(view) => view.clone().into_any_element(),
             Item::Icons(view) => view.clone().into_any_element(),
+            Item::Agents(view) => view.clone().into_any_element(),
             Item::Store(view) => view.clone().into_any_element(),
             Item::Import(view) => view.clone().into_any_element(),
             Item::Image(view) => view.clone().into_any_element(),

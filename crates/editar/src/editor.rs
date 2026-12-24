@@ -3,7 +3,9 @@ pub mod color_picker;
 pub mod editorconfig;
 pub mod folds;
 pub mod ghost;
+pub mod lens;
 pub mod syntax;
+mod tags;
 pub mod view;
 
 use std::{
@@ -134,6 +136,7 @@ gpui::actions!(
         UpperCase,
         LowerCase,
         FormatWith,
+        FormatSelection,
         CursorsAtLineEnds,
         ScrollLineUp,
         ScrollLineDown,
@@ -283,6 +286,11 @@ pub struct Editor {
     pub over_gutter: bool,
     pub over_pins: bool,
     pub blamed: Option<(Bounds<Pixels>, SharedString)>,
+    lens_spots: Vec<(Bounds<Pixels>, usize)>,
+    lenses: Vec<lens::Lens>,
+    lensed: Option<(usize, Range<usize>)>,
+    lensing: Option<Task<()>>,
+    emptied: Option<(usize, usize, usize)>,
     pub enriched: Option<(usize, Range<usize>)>,
     pub enriching: Option<Task<()>>,
     pub highlights: Option<(usize, Range<usize>, Arc<Vec<Kind>>)>,
@@ -292,6 +300,7 @@ pub struct Editor {
     pub form: Option<Alternate>,
     pub show_form: bool,
     pub readonly: bool,
+    pub suggests: bool,
     pub covered: bool,
     pub debugger: Option<Entity<Debugger>>,
     pub tests: Option<Entity<Tests>>,
@@ -387,6 +396,11 @@ impl Editor {
             over_gutter: false,
             over_pins: false,
             blamed: None,
+            lens_spots: Vec::new(),
+            lenses: Vec::new(),
+            lensed: None,
+            lensing: None,
+            emptied: None,
             enriched: None,
             enriching: None,
             highlights: None,
@@ -396,6 +410,7 @@ impl Editor {
             form: None,
             show_form: false,
             readonly: false,
+            suggests: true,
             covered: false,
             lsp,
             git,
@@ -1127,7 +1142,7 @@ impl Editor {
         let changes = std::mem::take(&mut self.buffer.lsp_changes);
         if let (Some(lsp), Some(path)) = (&self.lsp, &self.path) {
             let (version, rope) = (self.buffer.version, self.buffer.rope.clone());
-            lsp.update(cx, |lsp, _| lsp.change(path, version, rope, changes));
+            lsp.update(cx, |lsp, cx| lsp.change(path, version, rope, changes, cx));
         }
         self.goals.clear();
         self.diff(Duration::from_millis(150), cx);
@@ -1281,9 +1296,11 @@ impl Editor {
                 self.after_typing(typed, cx);
                 return;
             }
-            self.each(true, cx, |this, selection| {
-                this.typed_edit(selection, typed)
-            });
+            if !self.edit_twin(text, None, cx) {
+                self.each(true, cx, |this, selection| {
+                    this.typed_edit(selection, typed)
+                });
+            }
             if close && typed == '>' {
                 self.close_tag(cx);
             }
@@ -1386,22 +1403,57 @@ impl Editor {
         true
     }
 
+    fn edit_twin(&mut self, text: &str, back: Option<usize>, cx: &mut Context<Self>) -> bool {
+        const LARGE: usize = 300_000;
+        let [selection] = self.buffer.selections.as_slice() else {
+            return false;
+        };
+        let mut range = selection.range();
+        if let Some(back) = back.filter(|_| range.is_empty()) {
+            range = back.min(range.start)..back.max(range.start);
+        }
+        if !tags::has_tags(self.buffer.lang.id)
+            || !text.chars().all(tags::in_name)
+            || range.is_empty() && text.is_empty()
+            || self.buffer.len() > LARGE
+            || !settings::flag("linked_tags", cx)
+        {
+            return false;
+        }
+        let whole = self.buffer.rope.to_string();
+        let kept = self
+            .emptied
+            .take()
+            .filter(|(version, own, _)| *version == self.buffer.version && range == (*own..*own))
+            .map(|(_, own, other)| (own..own, other..other));
+        let Some((own, other)) = kept.or_else(|| tags::twin(&whole, range.start)) else {
+            return false;
+        };
+        if range.start < own.start || range.end > own.end {
+            return false;
+        }
+        let from = other.start + (range.start - own.start);
+        let second = from..from + range.len();
+        let grown = text.len() as isize - range.len() as isize;
+        let moved =
+            |at: usize, first: bool| at.saturating_add_signed(if first { 0 } else { grown });
+        let first = own.start < other.start;
+        let head = moved(range.start, first) + text.len();
+        let gone = range == own && text.is_empty();
+        let places = (moved(own.start, first), moved(other.start, !first));
+        self.change(
+            vec![(range, text.into()), (second, text.into())],
+            Some(vec![Selection::caret(head)]),
+            true,
+            cx,
+        );
+        self.emptied = gone.then_some((self.buffer.version, places.0, places.1));
+        true
+    }
+
     fn close_tag(&mut self, cx: &mut Context<Self>) {
-        const VOID: [&str; 14] = [
-            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
-            "source", "track", "wbr",
-        ];
-        let tags = [
-            "html",
-            "vue",
-            "svelte",
-            "blade",
-            "php",
-            "javascriptreact",
-            "typescriptreact",
-        ];
         let head = self.head();
-        if self.buffer.selections.len() != 1 || !tags.contains(&self.buffer.lang.id) {
+        if self.buffer.selections.len() != 1 || !tags::has_tags(self.buffer.lang.id) {
             return;
         }
         let start = self.buffer.clip(head.saturating_sub(2000));
@@ -1416,7 +1468,7 @@ impl Editor {
         let body = &tag[name.len()..tag.len() - 1];
         let quotes = body.matches('"').count() % 2 == 1;
         let skip = name.is_empty()
-            || VOID.contains(&name.as_str())
+            || tags::is_void(&name)
             || body.ends_with(['/', '=', '-'])
             || quotes
             || !(body.is_empty() || body.starts_with(char::is_whitespace));
@@ -1550,6 +1602,10 @@ impl Editor {
     }
 
     pub fn delete(&mut self, motion: Motion, cx: &mut Context<Self>) {
+        let back = self.target(self.head(), motion, None);
+        if self.edit_twin("", Some(back), cx) {
+            return;
+        }
         let pairs = ["()", "[]", "{}", "\"\"", "''", "``"];
         self.each(true, cx, |this, selection| {
             if !selection.is_empty() {
@@ -3261,6 +3317,41 @@ impl Editor {
                 if then_save {
                     this.write(cx);
                 }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn format_selection(&mut self, cx: &mut Context<Self>) {
+        let range = self.buffer.selections.last().map(|one| one.range());
+        let Some(range) = range.filter(|range| !range.is_empty()) else {
+            return self.format(false, cx);
+        };
+        let spaces = self.buffer.indent != "\t";
+        let size = if spaces { self.buffer.indent.len() } else { 4 };
+        let params = json!({
+            "textDocument": self.document(),
+            "range": { "start": self.buffer.lsp_position(range.start), "end": self.buffer.lsp_position(range.end) },
+            "options": { "tabSize": size, "insertSpaces": spaces },
+        });
+        let capability = "documentRangeFormattingProvider";
+        let requests = self.ask(capability, "textDocument/rangeFormatting", params, cx);
+        let version = self.buffer.version;
+        cx.spawn(async move |this, cx| {
+            let mut edits = None;
+            for (_, reply) in requests {
+                if let Ok(Value::Array(items)) = reply.await {
+                    edits = Some(items);
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| match edits {
+                Some(edits) if this.buffer.version == version => this.apply_edits(&edits, cx),
+                Some(_) => {}
+                None => cx.emit(EditorEvent::Message(
+                    "The language server of this file can only format all of it".into(),
+                )),
             })
             .ok();
         })

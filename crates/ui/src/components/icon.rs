@@ -106,6 +106,7 @@ icons! {
     History => "history",
     Info => "info",
     Github => "github",
+    Copilot => "copilot",
     Jira => "jira",
     Trello => "trello",
     Keyboard => "keyboard",

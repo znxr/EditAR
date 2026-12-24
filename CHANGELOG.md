@@ -4,13 +4,20 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
-## [0.1.3] - Unreleased
+## [0.1.3] - 2026-12-24
 
 ### Added
 
 - **Folders on other computers.** Open a folder over SSH or inside a running container from the command palette. Git, the terminal, tests and language servers run there. If the connection drops you keep working, and your changes are sent when it is back.
 - **Work tickets.** GitHub Issues, Jira and Trello in one panel. See the current sprint, the next one and the backlog, filter by status, person, type, priority or project, and create tickets. Each ticket shows its branches and pull requests, and lets you change its status and who does it, comment with @ mentions, start a branch or give it to the agent. EditAR never changes a ticket on its own.
-- **AI completion** with GitHub Copilot, suggested as you type.
+- **AI completion** with GitHub Copilot, suggested as you type, also inside brackets and in files you have not saved yet. Its icon in the status bar shows your account and how much you have used.
+- **Agent catalog.** Search and install more than 40 coding agents from the open registry of the Agent Client Protocol, such as Cursor, Goose or Cline, and see when one has a new version. Agents that sign in from a terminal now work too, and the ones that ask to trust a folder, such as Cursor, have a button for it.
+- **Better tools for your agent.** It can rename a symbol everywhere, move a file and update its imports, apply the fixes of the language server, see who calls a function, run only the tests that use a file, follow a route to the database, read why CI failed and, if you let it, read the ticket you are working on.
+- **References next to your functions.** See how many places use each function or type and press to go to them. Available when the language server knows it, such as Rust and TypeScript.
+- **Move files without breaking imports.** Rename a file, or drag it to another folder, and the files that use it are updated when the language server can do it. You review and save them.
+- **Edit both tags at once.** Change an HTML or JSX tag and its pair changes too.
+- **Format selection**, from the command palette.
+- **Remove an agent** or Copilot from Settings, Agent: it disconnects and deletes the download.
 - **Several agent tasks at once.** Each one works on its own copy of the project, and you choose which result to bring back.
 - **The agent proves its work.** After it changes code, the tests that use that code run and you see the result. It can also use the debugger.
 - **Why did CI fail?** See the lines that matter from a failed check, run it again or ask the agent to fix it.

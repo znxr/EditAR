@@ -1,11 +1,8 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::time::Duration;
 
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClipboardItem, Context, Entity, Global, WeakEntity,
+    AnyElement, App, AppContext, AsyncApp, ClipboardItem, Context, Entity, Global, Task, WeakEntity,
 };
 use ropey::Rope;
 use serde_json::{Value, json};
@@ -13,10 +10,7 @@ use ui::prelude::*;
 
 use crate::{
     agent::agents::{self, Install},
-    language::{
-        lsp,
-        rpc::{Framing, Incoming, Rpc},
-    },
+    language::rpc::{Framing, Incoming, Rpc},
     settings,
 };
 
@@ -36,7 +30,10 @@ pub enum State {
 pub struct Copilot {
     rpc: Option<Rpc>,
     pub state: State,
-    open: Vec<(PathBuf, usize)>,
+    open: Vec<(String, usize)>,
+    quota: Value,
+    pub installed: bool,
+    pub last: SharedString,
 }
 
 struct Shared(Entity<Copilot>);
@@ -47,10 +44,30 @@ pub fn shared(cx: &mut App) -> Entity<Copilot> {
     if let Some(shared) = cx.try_global::<Shared>() {
         return shared.0.clone();
     }
-    let entity = cx.new(|_| Copilot {
-        rpc: None,
-        state: State::Off,
-        open: Vec::new(),
+    let entity = cx.new(|cx| {
+        cx.observe_global::<agents::Installs>(|this: &mut Copilot, cx| {
+            this.installed = agents::command(AGENT, cx).is_some();
+            cx.notify();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |this: &mut Copilot, cx| {
+                if is_on(cx) {
+                    this.start(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        Copilot {
+            rpc: None,
+            state: State::Off,
+            open: Vec::new(),
+            quota: Value::Null,
+            installed: agents::command(AGENT, cx).is_some(),
+            last: "Nothing asked yet".into(),
+        }
     });
     cx.set_global(Shared(entity.clone()));
     entity
@@ -87,7 +104,7 @@ impl Copilot {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        (self.rpc, self.state) = (None, State::Off);
+        (self.rpc, self.state, self.quota) = (None, State::Off, Value::Null);
         self.open.clear();
         cx.notify();
     }
@@ -121,9 +138,81 @@ impl Copilot {
         let found = rpc.request("checkStatus", json!({})).await;
         this.update(cx, |this, cx| {
             this.learn(&found.unwrap_or_default());
+            this.count(cx);
             cx.notify();
         })
         .ok();
+    }
+
+    pub fn count(&mut self, cx: &mut Context<Self>) {
+        let Some(rpc) = self
+            .rpc
+            .clone()
+            .filter(|_| matches!(self.state, State::Ready(_)))
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Ok(found) = rpc.request("checkQuota", json!({})).await {
+                this.update(cx, |this, cx| {
+                    this.quota = found;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn about(&self) -> String {
+        match &self.state {
+            _ if !self.installed => "Not installed".into(),
+            State::Off => "Not connected".into(),
+            State::Starting => "Connecting…".into(),
+            State::SignedOut => "Signed out".into(),
+            State::Waiting(code) => format!("Waiting for the code {code}"),
+            State::Ready(user) => {
+                let plan = match self.quota["copilotPlan"].as_str().unwrap_or_default() {
+                    "free" => "Free plan",
+                    "individual" => "Pro plan",
+                    "individual_pro" => "Pro+ plan",
+                    "business" => "Business plan",
+                    "enterprise" => "Enterprise plan",
+                    _ => "",
+                };
+                [user.as_ref(), plan]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+            State::Failed(error) => error.to_string(),
+        }
+    }
+
+    pub fn usage(&self) -> Vec<(&'static str, String)> {
+        let mut rows: Vec<_> = [
+            ("Code suggestions", "completions"),
+            ("Chat", "chat"),
+            ("Premium requests", "premiumInteractions"),
+        ]
+        .into_iter()
+        .filter_map(|(label, key)| {
+            let one = &self.quota[key];
+            let left = one["percentRemaining"].as_f64()?;
+            let used = if one["unlimited"] == true {
+                "Unlimited".into()
+            } else {
+                format!("{:.0}% used", (100. - left).clamp(0., 100.))
+            };
+            Some((label, used))
+        })
+        .collect();
+        let reset = self.quota["resetDate"].as_str().unwrap_or_default();
+        if let Some(day) = reset.get(..10).filter(|_| !rows.is_empty()) {
+            rows.push(("Resets on", day.into()));
+        }
+        rows
     }
 
     fn learn(&mut self, found: &Value) {
@@ -167,6 +256,23 @@ impl Copilot {
                     }
                     Incoming::Notification { method, .. } if method == "didChangeStatus" => {
                         Self::check(&this, &rpc, cx).await;
+                    }
+                    Incoming::Notification { method, params }
+                        if method == "copilot/quotaChange" =>
+                    {
+                        this.update(cx, |this, cx| {
+                            for (from, to) in [
+                                ("completions", "completions"),
+                                ("chat", "chat"),
+                                ("premium_interactions", "premiumInteractions"),
+                            ] {
+                                if this.quota.is_object() && params[from].is_object() {
+                                    this.quota[to] = params[from].clone();
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .ok();
                     }
                     Incoming::Closed(errors) => {
                         let last = errors.trim().lines().last().unwrap_or("It stopped");
@@ -219,19 +325,42 @@ impl Copilot {
         .detach();
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(rpc) = &self.rpc {
             let done = rpc.request("signOut", json!({}));
             cx.spawn(async move |this, cx| {
                 let _ = done.await;
                 this.update(cx, |this, cx| {
-                    this.state = State::SignedOut;
+                    (this.state, this.quota) = (State::SignedOut, Value::Null);
                     cx.notify();
                 })
                 .ok();
             })
             .detach();
         }
+    }
+
+    pub fn leave(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.start(cx);
+        cx.spawn(async move |this, cx| {
+            let wait = |tenths: u64| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100 * tenths))
+            };
+            for _ in 0..100 {
+                let starting = this.read_with(cx, |this, _| this.state == State::Starting);
+                if !starting.unwrap_or(false) {
+                    break;
+                }
+                wait(1).await;
+            }
+            let rpc = this.read_with(cx, |this, _| this.rpc.clone());
+            if let Ok(Some(rpc)) = rpc {
+                let done = rpc.request("signOut", json!({}));
+                futures::future::select(std::pin::pin!(done), std::pin::pin!(wait(50))).await;
+            }
+            this.update(cx, |this, cx| this.stop(cx)).ok();
+        })
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -248,7 +377,7 @@ impl Copilot {
 
     pub fn suggest(
         &mut self,
-        (path, language): (&Path, &str),
+        (uri, language): (String, &str),
         (rope, version): (&Rope, usize),
         mut params: Value,
         cx: &mut Context<Self>,
@@ -258,14 +387,13 @@ impl Copilot {
             .rpc
             .clone()
             .filter(|_| matches!(self.state, State::Ready(_)))?;
-        let uri = lsp::uri(path);
         let close = |uri: &str| {
             rpc.notify(
                 "textDocument/didClose",
                 json!({ "textDocument": { "uri": uri } }),
             )
         };
-        let at = self.open.iter().position(|(open, _)| open == path);
+        let at = self.open.iter().position(|(open, _)| *open == uri);
         let known = at.map(|at| self.open.remove(at).1);
         match known {
             Some(known) if known == version => {}
@@ -283,9 +411,9 @@ impl Copilot {
                 );
             }
         }
-        self.open.push((path.into(), version));
+        self.open.push((uri.clone(), version));
         if self.open.len() > KEEP {
-            close(&lsp::uri(&self.open.remove(0).0));
+            close(&self.open.remove(0).0);
         }
         params["textDocument"] = json!({ "uri": uri, "version": version });
         let reply = rpc.request("textDocument/inlineCompletion", params);
@@ -310,6 +438,7 @@ pub fn render(cx: &mut App) -> (String, AnyElement) {
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| copilot.update(cx, change)
     };
     let (detail, control) = match (&install, copilot.read(cx).state.clone()) {
+        (Install::Removing, _) => ("Signing out and removing it…".into(), None),
         (Install::Running, _) => ("Installing the official server of GitHub…".into(), None),
         (Install::Failed(error), _) if agents::command(AGENT, cx).is_none() => (
             error.lines().last().unwrap_or_default().to_string(),

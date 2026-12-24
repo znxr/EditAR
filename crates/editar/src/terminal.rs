@@ -487,14 +487,22 @@ impl TerminalView {
             ("COLORTERM", "truecolor"),
             ("TERM_PROGRAM", "EditAR"),
         ];
+        let mut env: HashMap<_, _> = env
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .into();
+        if profile.program == "env" {
+            while let Some((name, value)) = profile.args.first().and_then(|one| one.split_once('='))
+            {
+                env.insert(name.into(), value.into());
+                profile.args.remove(0);
+            }
+            profile.program = profile.args.remove(0);
+        }
         let options = tty::Options {
             shell: Some(Shell::new(profile.program.clone(), profile.args.clone())),
             working_directory: Some(cwd.clone()).filter(|cwd| cwd.is_dir()),
             drain_on_exit: true,
-            env: env
-                .map(|(name, value)| (name.to_string(), value.to_string()))
-                .into_iter()
-                .collect::<HashMap<_, _>>(),
+            env,
             #[cfg(windows)]
             escape_args: true,
         };

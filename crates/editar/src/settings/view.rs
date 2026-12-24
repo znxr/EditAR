@@ -10,7 +10,7 @@ use ui::{CountBadge, EmptyState, ListItem, Switch, WithBar, menu::Cancel, prelud
 
 use crate::{
     agent::AgentPanel,
-    agent::agents,
+    agent::{agents, catalog},
     commands::CommandsView,
     language::lsp::{Lsp, SERVERS, strings},
     language::options::{self, OptionsView},
@@ -705,6 +705,18 @@ impl SettingsView {
                     cx,
                 ),
                 toggle(
+                    &["code_lens"],
+                    "References next to functions",
+                    "How many places use each function or type, when the language server knows. Press it to see them.",
+                    cx,
+                ),
+                toggle(
+                    &["linked_tags"],
+                    "Edit both tags at once",
+                    "Changes the closing HTML or JSX tag while you edit the opening one.",
+                    cx,
+                ),
+                toggle(
                     &["inline_values"],
                     "Values while debugging",
                     "The value of each variable next to the code while a program is paused.",
@@ -1314,6 +1326,7 @@ impl SettingsView {
         if !settings::flag("ai", cx) {
             return vec![master];
         }
+        catalog::check(cx);
         let current = settings::text("agent", cx);
         let mut rows: Vec<_> = agents::names(cx)
             .into_iter()
@@ -1323,6 +1336,7 @@ impl SettingsView {
                 let (text, color) = match &state {
                     agents::Install::Ready => ("Ready", Color::Success),
                     agents::Install::Running => ("Installing…", Color::Accent),
+                    agents::Install::Removing => ("Removing…", Color::Muted),
                     agents::Install::Missing if agents::needs_adapter(&name) => {
                         ("Adapter needed", Color::Warning)
                     }
@@ -1335,18 +1349,22 @@ impl SettingsView {
                     }
                     _ => agents::describe(&name, cx),
                 };
-                let (picked, installed) = (name.clone(), name.clone());
-                let busy = state == agents::Install::Running;
+                let (picked, installed, removed) = (name.clone(), name.clone(), name.clone());
+                let busy = agents::is_busy(&name, cx);
+                let newer = catalog::newer(&name);
+                let ours = agents::is_known(&name) || newer.is_some();
                 let control = h_flex()
                     .gap_3()
                     .child(Label::new(text).size(LabelSize::Small).color(color))
-                    .when(agents::is_managed(&name, cx), |this| {
-                        let label = if state == agents::Install::Ready {
-                            "Update"
+                    .when(ours && agents::is_managed(&name, cx), |this| {
+                        let label: SharedString = if let Some(version) = newer {
+                            format!("Update to {version}").into()
+                        } else if state == agents::Install::Ready {
+                            "Update".into()
                         } else if agents::needs_adapter(&name) {
-                            "Install adapter"
+                            "Install adapter".into()
                         } else {
-                            "Install"
+                            "Install".into()
                         };
                         this.child(
                             Button::new(SharedString::from(format!("install-{name}")), label)
@@ -1354,6 +1372,20 @@ impl SettingsView {
                                 .size(ButtonSize::Compact)
                                 .disabled(busy)
                                 .on_click(move |_, _, cx| agents::install(&installed, cx)),
+                        )
+                    })
+                    .when(agents::is_downloaded(&name, cx), |this| {
+                        this.child(
+                            IconButton::new(
+                                SharedString::from(format!("remove-{name}")),
+                                IconName::Trash,
+                            )
+                            .size(ButtonSize::Compact)
+                            .disabled(busy)
+                            .tooltip("Disconnect and delete the download")
+                            .on_click(move |_, window, cx| {
+                                agents::ask_remove(removed.clone(), window, cx)
+                            }),
                         )
                     })
                     .child(
@@ -1375,6 +1407,21 @@ impl SettingsView {
             })
             .collect();
         rows.insert(0, master);
+        rows.push(Row {
+            keys: &["agents"],
+            label: "More agents".into(),
+            detail: "Install others from the open registry of the Agent Client Protocol.".into(),
+            control: Button::new("agent-catalog", "Open the catalog")
+                .icon(IconName::Bot)
+                .size(ButtonSize::Compact)
+                .on_click(|_, window, cx| {
+                    act(window, cx, |workspace, window, cx| {
+                        workspace.open_agents(window, cx)
+                    })
+                })
+                .into_any_element(),
+            stacked: false,
+        });
         rows.extend(self.model_rows(cx));
         let (detail, control) = crate::copilot::render(cx);
         rows.push(Row { keys: &["ai_completion"], label: "Complete code with AI".into(), detail: format!("Grey text while you type. Tab accepts it, {} Right only a word, Escape hides it. It sends the file you are in to GitHub, never files with secrets.", if cfg!(target_os = "macos") { "Option" } else { "Ctrl" }).into(), control: segmented("ai_completion", same(["On", "When I ask", "Off"]), cx), stacked: false });

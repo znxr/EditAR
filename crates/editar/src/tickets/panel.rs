@@ -216,6 +216,10 @@ impl TicketsPanel {
         sources.flat_map(|source| self.lists.get(&source).into_iter().flatten().flatten())
     }
 
+    pub fn known(&self, cx: &App) -> Vec<Ticket> {
+        self.all(cx).cloned().collect()
+    }
+
     fn shown(&self, cx: &App) -> Vec<(String, Vec<Ticket>)> {
         let query = self.search.read(cx).text().trim().to_lowercase();
         let found = query == self.searched.to_lowercase();

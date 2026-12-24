@@ -51,11 +51,15 @@ impl Row {
             .x_for_index(self.map.as_ref().map_or(raw, |map| map[raw]))
     }
 
-    fn letter(&self, at: usize) -> Option<char> {
-        let raw = at.checked_sub(self.start).filter(|raw| *raw < self.len)?;
+    fn shown(&self, at: usize) -> usize {
+        let raw = at.saturating_sub(self.start).min(self.len);
         let hint = self.ahead.iter().find(|(at, _)| *at == raw);
-        let shown = self.map.as_ref().map_or(raw, |map| map[raw]) + hint.map_or(0, |(_, len)| *len);
-        self.shaped.text.get(shown..)?.chars().next()
+        self.map.as_ref().map_or(raw, |map| map[raw]) + hint.map_or(0, |(_, len)| *len)
+    }
+
+    fn letter(&self, at: usize) -> Option<char> {
+        at.checked_sub(self.start).filter(|raw| *raw < self.len)?;
+        self.shaped.text.get(self.shown(at)..)?.chars().next()
     }
 
     fn offset(&self, x: Pixels) -> usize {
@@ -70,6 +74,11 @@ impl Row {
         self.start + raw.min(self.len)
     }
 }
+
+type Spots = (
+    Option<(Bounds<Pixels>, SharedString)>,
+    Vec<(Bounds<Pixels>, usize)>,
+);
 
 pub struct Layout {
     bounds: Bounds<Pixels>,
@@ -316,7 +325,14 @@ fn text_runs(
     };
     let note = |hint: &Hint| TextRun {
         background_color: (!hint.ghost).then(|| theme.colors.element.opacity(0.7)),
-        ..plain(hint.text.len(), theme.colors.text_placeholder)
+        ..plain(
+            hint.text.len(),
+            if hint.ghost {
+                theme.colors.accent.opacity(0.75)
+            } else {
+                theme.colors.text_placeholder
+            },
+        )
     };
     let mut hints = hints.iter().peekable();
     let mut out = Vec::new();
@@ -467,12 +483,14 @@ impl Editor {
         let whole =
             spans.first().map_or(0, |span| span.start)..spans.last().map_or(0, |span| span.end);
         let shared = (whole.len() < MAX_LINE * 12).then(|| self.highlight(whole.clone()));
-        self.enrich(hidden.line(first)..hidden.line(last.max(1) - 1) + 1, cx);
+        let seen = hidden.line(first)..hidden.line(last.max(1) - 1) + 1;
+        self.load_lenses(seen.clone(), cx);
+        self.enrich(seen, cx);
         let hinting = settings::flag("inlay_hints", cx) && !secrets;
         let ghost = self.ghost.as_ref().filter(|_| !self.covered && !secrets);
         let more = ghost.map_or(0, |ghost| ghost.lines().count() - 1);
         let gap = (more > 0).then(|| (self.buffer.line_of(self.head()), more));
-        let ghost = ghost.map(ghost::Ghost::hint);
+        let ghost = ghost.map(ghost::Ghost::hints).unwrap_or_default();
         let mut rows: Vec<Row> = Vec::with_capacity(spans.len());
         for (ix, span) in spans.into_iter().enumerate() {
             let text = self.buffer.slice(span.clone()).to_string();
@@ -502,10 +520,11 @@ impl Editor {
                     .map(|hint| (hint.at - span.start, hint))
                     .collect()
             };
-            if let Some(ghost) = &ghost
-                && (span.start..=span.end).contains(&ghost.at)
+            for ghost in ghost
+                .iter()
+                .filter(|ghost| (span.start..=span.end).contains(&ghost.at))
             {
-                let place = hints.partition_point(|(_, hint)| hint.at < ghost.at);
+                let place = hints.partition_point(|(_, hint)| hint.at <= ghost.at);
                 hints.insert(place, (ghost.at - span.start, ghost));
             }
             let runs = text_runs(kinds, &map, &hints, &mono, &theme);
@@ -664,12 +683,7 @@ impl Editor {
         layout
     }
 
-    fn paint(
-        &self,
-        layout: &Layout,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<(Bounds<Pixels>, SharedString)> {
+    fn paint(&self, layout: &Layout, window: &mut Window, cx: &mut App) -> Spots {
         let theme = cx.theme().clone();
         let colors = theme.colors;
         let bounds = layout.bounds;
@@ -693,8 +707,8 @@ impl Editor {
                     px(0.),
                 ),
         );
-        let visible =
-            layout.rows.first()?.start..layout.rows.last().map_or(0, |row| row.start + row.len + 1);
+        let visible = layout.rows.first().map_or(0, |row| row.start)
+            ..layout.rows.last().map_or(0, |row| row.start + row.len + 1);
         let active: Vec<usize> = self
             .buffer
             .selections
@@ -706,6 +720,7 @@ impl Editor {
             .selections
             .iter()
             .all(|selection| selection.is_empty());
+        let mut spots = Vec::new();
         let mut blame_hit = None;
 
         let mono = font(theme.fonts.mono.clone());
@@ -731,7 +746,7 @@ impl Editor {
                 {
                     continue;
                 }
-                let from = row.x(range.start);
+                let from = row.shaped.x_for_index(row.shown(range.start));
                 let to = row.x(range.end)
                     + if range.end > end {
                         layout.char_width * 0.6
@@ -925,7 +940,7 @@ impl Editor {
                     let y = layout.y(line);
                     for (ix, text) in ghost.lines().enumerate().skip(1) {
                         let origin = point(layout.text_x, y + height * ix as f32);
-                        let more = shape(text, colors.text_placeholder, window);
+                        let more = shape(text, colors.accent.opacity(0.75), window);
                         let _ = more.paint(origin, height, window, cx);
                     }
                     let key = shape("Tab".into(), colors.text_muted, window);
@@ -937,6 +952,28 @@ impl Editor {
                     );
                     window.paint_quad(fill(chip, colors.element).corner_radii(px(4.)));
                     let _ = key.paint(origin, height, window, cx);
+                }
+                let mut beside = px(0.);
+                for ix in layout.rows.iter().map(|row| row.line) {
+                    let Some(row) = layout.row(ix) else { continue };
+                    if self.ghost.is_some() && ix == line
+                        || self.debug.beside.iter().any(|(at, _)| *at == ix)
+                        || self.proof.faults.iter().any(|(at, _)| *at == ix)
+                    {
+                        continue;
+                    }
+                    let gap = layout.char_width * if self.is_folded(ix) { 8. } else { 4. };
+                    let mut x = layout.text_x + row.shaped.width + gap;
+                    for (at, lens) in self.lenses_at(ix) {
+                        let text = shape(lens.title.clone(), colors.text_disabled, window);
+                        let origin = point(x, layout.y(ix));
+                        let _ = text.paint(origin, height, window, cx);
+                        spots.push((Bounds::new(origin, size(text.width, height)), at));
+                        x += text.width + layout.char_width * 3.;
+                        if ix == line {
+                            beside = x - layout.text_x - row.shaped.width - gap;
+                        }
+                    }
                 }
                 if carets
                     && focused
@@ -960,7 +997,8 @@ impl Editor {
                     let origin = point(
                         layout.text_x
                             + row.shaped.width
-                            + layout.char_width * if self.is_folded(line) { 8. } else { 4. },
+                            + layout.char_width * if self.is_folded(line) { 8. } else { 4. }
+                            + beside,
                         layout.y(line),
                     );
                     let _ = ghost.paint(origin, height, window, cx);
@@ -1360,7 +1398,7 @@ impl Editor {
             let color = colors.text.opacity(if dragging { 0.28 } else { 0.14 });
             window.paint_quad(fill(thumb, color).corner_radii(px(3.)));
         }
-        blame_hit
+        (blame_hit, spots)
     }
 
     fn drag_map(&mut self, layout: &Layout, y: Pixels, cx: &mut Context<Self>) {
@@ -1615,6 +1653,7 @@ impl Editor {
                     self.hide_hover(cx);
                 } else if self.hovering != Some(at)
                     && self.popup.is_none()
+                    && self.ghost.is_none()
                     && settings::flag("hover_info", cx)
                 {
                     self.hover(at, HOVER_DELAY, cx);
@@ -1648,9 +1687,10 @@ impl Editor {
                 (layout, window.insert_hitbox(bounds, HitboxBehavior::Normal))
             },
             move |bounds, (layout, hitbox): (Rc<Layout>, Hitbox), window, cx| {
-                let blame = window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    painted.update(cx, |this, cx| this.paint(&layout, window, cx))
-                });
+                let (blame, spots) = window
+                    .with_content_mask(Some(ContentMask { bounds }), |window| {
+                        painted.update(cx, |this, cx| this.paint(&layout, window, cx))
+                    });
                 window.handle_input(
                     &focus,
                     ElementInputHandler::new(bounds, painted.clone()),
@@ -1659,6 +1699,10 @@ impl Editor {
                 painted.update(cx, |this, cx| {
                     if this.blamed != blame {
                         this.blamed = blame;
+                        cx.notify();
+                    }
+                    if this.lens_spots != spots {
+                        this.lens_spots = spots;
                         cx.notify();
                     }
                 });
@@ -1790,6 +1834,33 @@ impl Editor {
         )
     }
 
+    fn render_lenses(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(layout) = &self.layout else {
+            return Vec::new();
+        };
+        let top = layout.bounds.top() + layout.pinned();
+        let spots = self.lens_spots.iter().filter(|(area, _)| area.top() >= top);
+        spots
+            .map(|(area, ix)| {
+                let (origin, ix) = (area.origin - layout.bounds.origin, *ix);
+                div()
+                    .id(("lens", ix))
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .w(area.size.width)
+                    .h(area.size.height)
+                    .cursor_pointer()
+                    .border_b_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|style| style.border_color(cx.theme().colors.text_muted))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_lens(ix, window, cx)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let current = self
@@ -1916,7 +1987,7 @@ impl Editor {
         )
     }
 
-    fn render_completion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_completion(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let completion = self
             .completion
             .as_ref()
@@ -1924,6 +1995,16 @@ impl Editor {
         let layout = self.layout.as_ref()?;
         let origin = layout.point(&self.buffer, completion.start)?;
         let count = completion.items.len();
+        let below = origin.y + layout.line_height * self.ghost_rows() as f32;
+        let height = rems_from_px(24. * count.min(10) as f32 + 40.).to_pixels(window.rem_size());
+        let (corner, place) = if self.ghost.is_some()
+            && below + height > window.viewport_size().height
+            && origin.y > height
+        {
+            (Corner::BottomLeft, origin - point(px(8.), px(2.)))
+        } else {
+            (Corner::TopLeft, point(origin.x - px(8.), below + px(2.)))
+        };
         let detail = completion
             .items
             .get(completion.selected)
@@ -1936,7 +2017,8 @@ impl Editor {
         Some(
             deferred(
                 anchored()
-                    .position(origin + point(px(-8.), layout.line_height + px(2.)))
+                    .position(place)
+                    .anchor(corner)
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         v_flex()
@@ -2097,9 +2179,9 @@ impl Editor {
                             }))
                     });
                 let fixes: Vec<_> = fixes.collect();
-                h_flex()
+                v_flex()
                     .w_full()
-                    .flex_wrap()
+                    .items_start()
                     .px_1p5()
                     .py_1()
                     .gap_0p5()
@@ -2107,20 +2189,24 @@ impl Editor {
                     .border_color(cx.theme().colors.border_variant)
                     .children(fixes)
                     .when(ai, |this| {
-                        this.child(ask(
-                            "popup-agent",
-                            "Fix with agent",
-                            IconName::Sparkles,
-                            true,
-                            cx,
-                        ))
-                        .child(ask(
-                            "popup-chat",
-                            "Add to chat",
-                            IconName::MessageSquare,
-                            false,
-                            cx,
-                        ))
+                        this.child(
+                            h_flex()
+                                .gap_0p5()
+                                .child(ask(
+                                    "popup-agent",
+                                    "Fix with agent",
+                                    IconName::Sparkles,
+                                    true,
+                                    cx,
+                                ))
+                                .child(ask(
+                                    "popup-chat",
+                                    "Add to chat",
+                                    IconName::MessageSquare,
+                                    false,
+                                    cx,
+                                )),
+                        )
                     })
             });
         let height = rems_from_px(280.).to_pixels(window.rem_size());
@@ -2130,7 +2216,11 @@ impl Editor {
         } else {
             (
                 Corner::TopLeft,
-                origin + point(px(-8.), layout.line_height + px(2.)),
+                origin
+                    + point(
+                        px(-8.),
+                        layout.line_height * self.ghost_rows() as f32 + px(2.),
+                    ),
             )
         };
         Some(
@@ -2495,6 +2585,7 @@ impl Render for Editor {
             CodeActions => |this, _w, cx| this.code_actions(cx),
             Format => |this, _w, cx| this.format(false, cx),
             FormatWith => |_this, _w, cx| cx.emit(crate::editor::EditorEvent::Formatters),
+            FormatSelection => |this, _w, cx| this.format_selection(cx),
             GoToBracket => |this, _w, cx| this.go_to_bracket(cx),
             NextChange => |this, _w, cx| this.step_change(true, cx),
             PreviousChange => |this, _w, cx| this.step_change(false, cx),
@@ -2527,8 +2618,9 @@ impl Render for Editor {
         )
         .child(code)
         .children(self.render_blame())
+        .children(self.render_lenses(cx))
         .children(self.render_popup(window, cx))
-        .children(self.render_completion(cx))
+        .children(self.render_completion(window, cx))
         .children(self.render_find(cx))
         .children(self.render_vim(self.focus.is_focused(window), cx))
     }

@@ -1,4 +1,90 @@
 use super::*;
+use crate::{
+    agent::agents,
+    copilot::{self, Copilot, State},
+};
+
+pub(super) fn copilot_menu(position: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let shared = copilot::shared(cx);
+    shared.update(cx, |copilot, cx| {
+        if copilot::is_on(cx) {
+            copilot.start(cx);
+        }
+        copilot.count(cx);
+    });
+    let mode = settings::text("ai_completion", cx);
+    let downloaded = agents::is_downloaded(copilot::AGENT, cx);
+    ui::deploy_context_menu(position, window, cx, move |menu, _, cx| {
+        let copilot = shared.read(cx);
+        let own = |change: fn(&mut Copilot, &mut Context<Copilot>)| {
+            let shared = shared.clone();
+            move |_: &mut Window, cx: &mut App| shared.update(cx, change)
+        };
+        let usage = copilot.usage();
+        let counted = !usage.is_empty();
+        let mut menu = menu.min_width(px(320.)).header(copilot::AGENT).item(
+            ContextMenuItem::new(copilot.about())
+                .icon(IconName::User)
+                .disabled(true),
+        );
+        if counted {
+            menu = menu.separator().header("Used this month");
+        }
+        for (label, used) in usage {
+            menu =
+                menu.item(ContextMenuItem::new(label).detail(used).on_click(|_, cx| {
+                    crate::os::browse("https://github.com/settings/copilot", cx)
+                }));
+        }
+        menu = menu.separator().header("Complete code with AI").item(
+            ContextMenuItem::new("Last answer")
+                .detail(copilot.last.clone())
+                .disabled(true),
+        );
+        for choice in ["On", "When I ask", "Off"] {
+            menu = menu.item(
+                ContextMenuItem::new(choice)
+                    .checked(mode == choice)
+                    .on_click(move |_, cx| settings::set("ai_completion", choice.into(), cx)),
+            );
+        }
+        menu = menu.separator();
+        menu = match copilot.state {
+            _ if !copilot.installed => menu.entry("Install", Some(IconName::Download), |_, cx| {
+                agents::install(copilot::AGENT, cx)
+            }),
+            State::Ready(_) => {
+                menu.entry("Sign out", Some(IconName::Logout), own(Copilot::sign_out))
+            }
+            State::SignedOut | State::Waiting(_) => {
+                menu.entry("Sign in", Some(IconName::User), own(Copilot::sign_in))
+            }
+            State::Off => menu.entry("Connect", Some(IconName::Plug), own(Copilot::start)),
+            State::Failed(_) => menu.entry(
+                "Try again",
+                Some(IconName::Refresh),
+                own(|this, cx| {
+                    this.stop(cx);
+                    this.start(cx);
+                }),
+            ),
+            State::Starting => menu,
+        };
+        if downloaded {
+            menu = menu.item(
+                ContextMenuItem::new("Remove…")
+                    .icon(IconName::Trash)
+                    .danger()
+                    .on_click(|window, cx| agents::ask_remove(copilot::AGENT.into(), window, cx)),
+            );
+        }
+        menu.entry("Settings", Some(IconName::Settings), |window, cx| {
+            act(window, cx, |this, window, cx| {
+                this.show_settings(Section::Agent, window, cx)
+            })
+        })
+    });
+}
 
 impl Workspace {
     pub(super) fn render_runs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -850,6 +936,7 @@ impl Workspace {
                 )))
                 .context_menu(layout_menu)
         };
+        let copilot = copilot::shared(cx);
         let git = self.git.read(cx);
         let status = &git.status;
         let lsp = self.lsp.as_ref().map(|lsp| lsp.read(cx));
@@ -878,6 +965,35 @@ impl Workspace {
             .iter()
             .max_by_key(|one| (one.percent.is_some(), !one.message.is_empty()))
             .cloned();
+        let copilot = copilot.read(cx);
+        let completes = copilot::is_on(cx);
+        let copilot_item =
+            (settings::flag("ai", cx) && (completes || copilot.installed)).then(|| {
+                let color = match copilot.state {
+                    _ if !completes => Color::Placeholder,
+                    _ if !copilot.installed => Color::Warning,
+                    State::Ready(_) => Color::Success,
+                    State::Off | State::Starting => Color::Muted,
+                    _ => Color::Warning,
+                };
+                item("status-copilot", None)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.element_hover))
+                    .on_click(|event, window, cx| copilot_menu(event.position(), window, cx))
+                    .child(
+                        Icon::new(IconName::Copilot)
+                            .size(IconSize::XSmall)
+                            .color(color),
+                    )
+                    .tooltip(Tooltip::text(format!(
+                        "GitHub Copilot: {}",
+                        if completes {
+                            copilot.about()
+                        } else {
+                            "off".into()
+                        }
+                    )))
+            });
         h_flex()
             .flex_none()
             .h(ui::status_bar_height(cx))
@@ -1182,6 +1298,7 @@ impl Workspace {
                                     .child(small(editor.buffer.lang.name.into(), Color::Muted)),
                             )
                     }))
+                    .children(copilot_item)
                     .when(
                         !servers.is_empty()
                             || editor.is_some_and(|editor| {

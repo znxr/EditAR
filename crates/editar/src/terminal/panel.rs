@@ -245,19 +245,17 @@ impl TerminalPanel {
         command: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(profile) = profile.or_else(|| shells(cx).into_iter().next()) else {
-            return;
-        };
+    ) -> Option<Entity<TerminalView>> {
+        let profile = profile.or_else(|| shells(cx).into_iter().next())?;
         let cwd = cwd.unwrap_or(self.root.clone());
-        if let Some(view) = self.spawn(profile, cwd, command, window, cx) {
-            self.tabs.push(TabState {
-                name: name.map(Into::into),
-                node: Some(Node::Pane(view.clone())),
-                active: view,
-            });
-            self.show(self.tabs.len() - 1, window, cx);
-        }
+        let view = self.spawn(profile, cwd, command, window, cx)?;
+        self.tabs.push(TabState {
+            name: name.map(Into::into),
+            node: Some(Node::Pane(view.clone())),
+            active: view.clone(),
+        });
+        self.show(self.tabs.len() - 1, window, cx);
+        Some(view)
     }
 
     fn show(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -268,7 +266,8 @@ impl TerminalPanel {
 
     pub fn split(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.tabs.get(self.active).map(|tab| tab.active.clone()) else {
-            return self.open(None, None, None, None, window, cx);
+            self.open(None, None, None, None, window, cx);
+            return;
         };
         let (profile, cwd) = (target.read(cx).profile.clone(), target.read(cx).folder());
         let Some(fresh) = self.spawn(profile, cwd, None, window, cx) else {
@@ -567,7 +566,7 @@ impl Render for TerminalPanel {
                                 button("terminal-new", IconName::Plus)
                                     .tooltip_with_action("New terminal", &NewTerminal, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open(None, None, None, None, window, cx)
+                                        this.open(None, None, None, None, window, cx);
                                     })),
                             )
                             .child(

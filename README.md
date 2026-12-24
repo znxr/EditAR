@@ -90,7 +90,7 @@ shortcuts come over from VS Code, Zed and JetBrains.
 ## Agents
 
 The side panel talks to Claude Code, Codex, Gemini CLI, OpenCode, or any agent that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com). It uses the account you already have
+[Agent Client Protocol](https://agentclientprotocol.com). A catalog installs more than 40 of them. It uses the account you already have
 in each one. Agents can read what is on your screen, open files, run commands in a terminal you
 can see and use the API client, and they ask before they do something you have not allowed.
 
@@ -161,4 +161,4 @@ and `packaging/windows/editar.iss`, and released by `.github/workflows/release.y
 ## License
 
 [MIT](LICENSE). Geist and Geist Mono are under the OFL 1.1, and the icons are from Lucide (ISC).
-The GitHub, Jira and Trello marks are from Simple Icons and belong to their owners.
+The GitHub, GitHub Copilot, Jira and Trello marks are from Simple Icons and belong to their owners.

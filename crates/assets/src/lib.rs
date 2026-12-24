@@ -22,6 +22,9 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if std::path::Path::new(path).is_absolute() {
+            return Ok(std::fs::read(path).ok().map(Cow::Owned));
+        }
         Ok(Self::get(path).map(|file| file.data))
     }
 

@@ -361,6 +361,10 @@ impl Explorer {
                 let top = self.is_root(&row.path);
                 let current = self.open.as_ref() == Some(&row.path);
                 let dragged = DraggedPath(row.path.clone());
+                let into = match row.folder {
+                    true => row.path.clone(),
+                    false => row.path.parent().unwrap_or(&row.path).to_path_buf(),
+                };
                 let item =
                     ListItem::new(SharedString::from(row.path.to_string_lossy().into_owned()))
                         .skip_focus()
@@ -421,6 +425,12 @@ impl Explorer {
                         )
                     })
                     .on_drag(dragged, |path, _, _, cx| cx.new(|_| path.clone()))
+                    .drag_over::<DraggedPath>(|style, _, _, cx| {
+                        style.bg(cx.theme().colors.accent.opacity(0.12))
+                    })
+                    .on_drop(move |path: &DraggedPath, window, cx| {
+                        drop_into(path.0.clone(), &into, window, cx)
+                    })
                     .child(item)
                     .into_any_element()
             })
@@ -889,19 +899,67 @@ fn rename(path: PathBuf, window: &mut Window, cx: &mut App) {
             &old,
             window,
             cx,
-            move |name, workspace, _, cx| {
+            move |name, workspace, window, cx| {
                 let target = path.with_file_name(&name);
                 if target.exists() {
                     workspace.toast(format!("{name} already exists"), true, cx);
                     return;
                 }
-                match std::fs::rename(&path, &target) {
-                    Ok(()) => workspace.renamed(&path, &target, cx),
-                    Err(error) => workspace.toast(format!("{name}: {error}"), true, cx),
-                }
+                shift(path.clone(), target, workspace, window, cx);
             },
         );
     });
+}
+
+fn shift(
+    from: PathBuf,
+    to: PathBuf,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let done = workspace.move_path(from, to, false, window, cx);
+    cx.spawn(async move |workspace, cx| {
+        if let Err(error) = done.await {
+            workspace
+                .update(cx, |workspace, cx| workspace.toast(error, true, cx))
+                .ok();
+        }
+    })
+    .detach();
+}
+
+fn drop_into(path: PathBuf, folder: &Path, window: &mut Window, cx: &mut App) {
+    let Some(name) = path.file_name() else {
+        return;
+    };
+    let target = folder.join(name);
+    if target == path || folder.starts_with(&path) {
+        return;
+    }
+    let answer = window.prompt(
+        PromptLevel::Info,
+        &format!(
+            "Move “{}” to “{}”?",
+            name.to_string_lossy(),
+            folder.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        Some("The imports that point to it are updated when the language server knows how."),
+        &["Move", "Cancel"],
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if answer.await == Ok(0) {
+                cx.update(|window, cx| {
+                    act(window, cx, move |workspace: &mut Workspace, window, cx| {
+                        shift(path, target, workspace, window, cx)
+                    })
+                })
+                .ok();
+            }
+        })
+        .detach();
 }
 
 fn delete_forever(path: PathBuf, window: &mut Window, cx: &mut App) {

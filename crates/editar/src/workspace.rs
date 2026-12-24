@@ -27,6 +27,7 @@ use crate::vim::{
 };
 use crate::{
     actions,
+    agent::catalog::CatalogView,
     agent::{AgentEvent, AgentPanel},
     api::{self, ApiPanel, ApiStore, RequestView},
     caption_buttons::CaptionButtons,
@@ -60,8 +61,8 @@ use crate::{
     settings::themes::ThemesView,
     settings::view::{Section, SettingsView},
     settings::vscode::{self, ImportView},
-    terminal::Profile,
     terminal::panel::{NewTerminal, PanelEvent, SplitDown, SplitRight, TerminalPanel},
+    terminal::{Profile, TerminalEvent},
     tests::{self, Scope, TestEvent, Tests},
     tickets::{
         new::{Made, NewTicket},
@@ -77,6 +78,7 @@ use crate::{
     window_frame::window_frame,
 };
 
+mod assist;
 pub mod bridge;
 mod center;
 mod chrome;
@@ -104,6 +106,7 @@ gpui::actions!(
         PreviousResult,
         GoToProjectSymbol,
         ToggleInlayHints,
+        ToggleLenses,
         OpenFolder,
         OpenFile,
         OpenRecent,
@@ -146,6 +149,7 @@ gpui::actions!(
         SelectTheme,
         SelectLanguage,
         ShowProblems,
+        ShowCopilot,
         RestartServers,
         InstallServer,
         AskAgent,
@@ -172,6 +176,7 @@ gpui::actions!(
         OpenReport,
         OpenThemes,
         OpenIcons,
+        OpenAgents,
         OpenStore,
         ToggleMinimap,
         FindTodos,
@@ -262,6 +267,7 @@ enum Item {
     Report(Entity<ReportView>),
     Themes(Entity<ThemesView>),
     Icons(Entity<IconsView>),
+    Agents(Entity<CatalogView>),
     Store(Entity<StoreView>),
     Import(Entity<ImportView>),
 }
@@ -283,6 +289,7 @@ impl Item {
             Self::Report(view) => view.focus_handle(cx),
             Self::Themes(view) => view.focus_handle(cx),
             Self::Icons(view) => view.focus_handle(cx),
+            Self::Agents(view) => view.focus_handle(cx),
             Self::Store(view) => view.focus_handle(cx),
             Self::Import(view) => view.focus_handle(cx),
         }
@@ -363,6 +370,7 @@ impl Item {
             Self::Report(_) => ("Work summary".into(), IconName::Calendar, Color::Accent),
             Self::Themes(_) => ("Themes".into(), IconName::Palette, Color::Accent),
             Self::Icons(_) => ("Icons".into(), IconName::Palette, Color::Accent),
+            Self::Agents(_) => ("Agents".into(), IconName::Bot, Color::Accent),
             Self::Store(_) => ("Language servers".into(), IconName::Zap, Color::Accent),
             Self::Import(_) => ("Import".into(), IconName::Download, Color::Accent),
         }
@@ -410,6 +418,7 @@ pub struct Workspace {
     pub root: Option<Arc<Path>>,
     folders: Vec<folders::Folder>,
     spare: Vec<Subscription>,
+    helped: Option<Vec<String>>,
     pub git: Entity<Git>,
     pub lsp: Option<Entity<Lsp>>,
     explorer: Entity<Explorer>,
@@ -521,6 +530,7 @@ impl Workspace {
         });
         let docker = cx.new(DockerPanel::new);
         let debugger = cx.new(Debugger::new);
+        let copilot = crate::copilot::shared(cx);
         let panel = settings::text("sidebar_panel", cx);
         let panel = Panel::ALL
             .iter()
@@ -532,6 +542,7 @@ impl Workspace {
             cx.subscribe_in(&debugger, window, Self::on_debug),
             cx.subscribe_in(&tests, window, Self::on_tests),
             cx.observe(&debugger, |_, _, cx| cx.notify()),
+            cx.observe(&copilot, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &terminals,
                 window,
@@ -622,6 +633,7 @@ impl Workspace {
             root: None,
             folders: Vec::new(),
             spare: Self::watch_store(&git, &api, window, cx),
+            helped: None,
             git,
             lsp: None,
             explorer,
@@ -1096,6 +1108,7 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(None, text, None, self.git.clone(), cx);
             editor.set_language(Lang::for_path(name.as_ref()), cx);
+            editor.suggests = false;
             editor
         });
         self.add_editor(editor, window, cx);
@@ -1228,6 +1241,17 @@ impl Workspace {
         }
         if let (Some(Item::Icons(view)), true) = (self.items.get(self.active), catalog) {
             view.clone().update(cx, |view, cx| view.browse(cx));
+        }
+    }
+
+    pub fn open_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let known = |item: &Item| matches!(item, Item::Agents(_));
+        match self.items.iter().position(known) {
+            Some(ix) => self.activate(ix, window, cx),
+            None => {
+                let view = cx.new(|cx| CatalogView::new(window, cx));
+                self.add(Item::Agents(view), window, cx);
+            }
         }
     }
 
@@ -1546,18 +1570,17 @@ impl Workspace {
     }
 
     fn apply_edit(&mut self, edit: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let mut files: Vec<(PathBuf, Vec<Value>)> = Vec::new();
-        for (uri, edits) in edit["changes"].as_object().into_iter().flatten() {
-            files.extend(from_uri(uri).zip(edits.as_array().cloned()));
+        if self.helped.is_some() {
+            let done = self.apply_saved(edit, cx).unwrap_or_else(|error| error);
+            self.helped
+                .iter_mut()
+                .for_each(|all| all.push(done.clone()));
+            return;
         }
-        for change in edit["documentChanges"].as_array().into_iter().flatten() {
-            let path = change["textDocument"]["uri"].as_str().and_then(from_uri);
-            files.extend(path.zip(change["edits"].as_array().cloned()));
-        }
+        let files = assist::files_of(edit);
         let before = self.active_editor();
         let count = files.len();
         for (path, edits) in files {
-            let path = crate::os::real(&path).unwrap_or(path);
             if self.editor_for(&path, cx).is_none() {
                 self.open(path.clone(), None, window, cx);
             }
@@ -2146,6 +2169,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Show what calls this", ListTree, editor::ShowCallers;
         "Show what this calls", ListTree, editor::ShowCalls;
         "Toggle inlay hints", Type, ToggleInlayHints;
+        "Toggle references next to functions", ListTree, ToggleLenses;
         "Go to definition", ArrowUpRight, editor::GoToDefinition;
         "Find references", ListTree, editor::FindReferences;
         "Next result", ArrowDown, NextResult;
@@ -2247,6 +2271,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Work summary: daily, weekly or your own", Calendar, OpenReport;
         "Themes: Browse, create and import", Palette, OpenThemes;
         "File icons: Browse, import and change", Palette, OpenIcons;
+        "Agent catalog: Install more agents", Bot, OpenAgents;
         "Language servers: Install more", Zap, OpenStore;
         "Toggle minimap", PanelRight, ToggleMinimap;
         "Git: Remotes, author and configuration", GitBranch, OpenGitSettings;
@@ -2258,6 +2283,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Restart language servers", Refresh, RestartServers;
         "Stop language servers", Stop, StopServers;
         "Format document", Wand, editor::Format;
+        "Format selection", Wand, editor::FormatSelection;
         "Format with…", Wand, editor::FormatWith;
         "Change file language", Code, SelectLanguage;
         "Change theme", Palette, SelectTheme;
@@ -2272,6 +2298,7 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Toggle full screen", Maximize, ToggleFullScreen;
         "Copy path of this file", Copy, CopyPath;
         "Suggest code here with AI", Sparkles, editor::SuggestCode;
+        "GitHub Copilot: account and usage", Copilot, ShowCopilot;
         "Expand selection", Maximize2, editor::ExpandSelection;
         "Shrink selection", Minimize2, editor::ShrinkSelection;
         "Join lines", CornerDownLeft, editor::JoinLines;
@@ -2553,6 +2580,7 @@ impl Render for Workspace {
             OpenToolbox => |this, window, cx| this.open_toolbox(None, window, cx),
             OpenThemes => |this, window, cx| this.open_themes(false, window, cx),
             OpenIcons => |this, window, cx| this.open_icons(false, window, cx),
+            OpenAgents => |this, window, cx| this.open_agents(window, cx),
             OpenStore => |this, window, cx| this.open_store(window, cx),
             ToggleMinimap => |_this, _w, cx| settings::toggle("minimap", cx),
             FindTodos => |this, window, cx| this.search_for(r"\b(TODO|FIXME|BUG|HACK|XXX)\b", "", true, window, cx),
@@ -2669,10 +2697,20 @@ impl Render for Workspace {
             StartTour => |this, window, cx| this.start_tour(window, cx),
             InstallServer => |this, _w, cx| this.install_server(cx),
             TrustProject => |this, window, cx| this.ask_trust(window, cx),
+            ShowCopilot => |_this, window, cx| {
+                let size = window.viewport_size();
+                chrome::copilot_menu(gpui::point(size.width, size.height), window, cx)
+            },
             RestartServers => |this, _w, cx| this.folders.iter().for_each(|folder| folder.lsp.update(cx, |lsp, cx| lsp.restart(cx))),
             ToggleBlame => |_this, _w, cx| settings::toggle("inline_blame", cx),
             ToggleInlayHints => |this, _w, cx| {
                 settings::toggle("inlay_hints", cx);
+                for editor in this.editors() {
+                    editor.update(cx, |editor, cx| editor.refresh_extras(cx));
+                }
+            },
+            ToggleLenses => |this, _w, cx| {
+                settings::toggle("code_lens", cx);
                 for editor in this.editors() {
                     editor.update(cx, |editor, cx| editor.refresh_extras(cx));
                 }
