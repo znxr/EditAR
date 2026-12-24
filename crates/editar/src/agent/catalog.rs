@@ -810,9 +810,10 @@ impl Render for CatalogView {
                                 .child(Label::new("Agent catalog").size(LabelSize::Title).semibold()),
                         )
                         .child(
-                            Label::new("From the open registry of the Agent Client Protocol. Each one is made by its own authors, and may need its own account.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div()
+                                .text_size(LabelSize::Small.px())
+                                .text_color(colors.text_muted)
+                                .child("From the open registry of the Agent Client Protocol. Each one is made by its own authors, and may need its own account."),
                         )
                         .child(
                             h_flex()

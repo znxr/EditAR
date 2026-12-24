@@ -564,7 +564,7 @@ impl Workspace {
                     .map_err(lost)?;
             for _ in 0..40 {
                 let waiting = lsp
-                    .read_with(cx, |lsp, _| woken && lsp.is_starting(lang.id))
+                    .read_with(cx, |lsp, _| lsp.is_starting(lang.id))
                     .map_err(lost)?;
                 if !waiting {
                     break;

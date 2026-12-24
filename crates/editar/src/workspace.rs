@@ -877,6 +877,7 @@ impl Workspace {
                 self.hold_draft(&editor, cx);
             }
         }
+        self.shared = None;
         self.refresh_files(cx);
     }
 
