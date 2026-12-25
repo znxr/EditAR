@@ -3601,6 +3601,10 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn unsaved(&self) -> bool {
+        self.buffer.is_dirty() && (self.path.is_some() || self.buffer.rope.len_bytes() > 0)
+    }
+
     pub fn changed_on_disk(&self) -> bool {
         let Some(path) = &self.path else {
             return false;

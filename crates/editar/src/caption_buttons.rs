@@ -40,13 +40,38 @@ impl Caption {
         }
     }
 
-    fn perform(self, window: &mut Window) {
+    fn perform(self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Minimize => window.minimize_window(),
             Self::Maximize | Self::Restore => window.zoom_window(),
-            Self::Close => window.remove_window(),
+            Self::Close => {
+                let workspace = window.root::<crate::workspace::Workspace>().flatten();
+                if workspace
+                    .is_none_or(|this| this.update(cx, |this, cx| this.may_close(window, cx)))
+                {
+                    window.remove_window()
+                }
+            }
         }
     }
+}
+
+pub(crate) fn drag_area(window: &Window) -> impl IntoElement {
+    let inset = if window.is_maximized() {
+        px(0.)
+    } else {
+        px(5.)
+    };
+    div().id("title-edge").absolute().inset_0().occlude().child(
+        div()
+            .id("title-drag")
+            .absolute()
+            .top(inset)
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .window_control_area(WindowControlArea::Drag),
+    )
 }
 
 #[derive(IntoElement)]
@@ -126,7 +151,7 @@ fn caption_button(caption: Caption, cx: &App) -> impl IntoElement {
             if cfg!(target_os = "windows") {
                 this.window_control_area(caption.area())
             } else {
-                this.on_click(move |_, window, _| caption.perform(window))
+                this.on_click(move |_, window, cx| caption.perform(window, cx))
             }
         })
         .child(

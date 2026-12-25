@@ -471,7 +471,6 @@ impl Workspace {
                 .color(Color::Accent)
         });
         let every = labels.join("\n");
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let lights = cfg!(target_os = "macos") && !window.is_fullscreen();
         h_flex()
             .id("title-bar")
@@ -486,30 +485,9 @@ impl Workspace {
             .border_b_1()
             .border_color(colors.border_variant)
             .when(cfg!(windows), |this| {
-                let inset = if window.is_maximized() {
-                    px(0.)
-                } else {
-                    px(5.)
-                };
-                this.child(
-                    div()
-                        .id("title-drag")
-                        .absolute()
-                        .top(inset)
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .window_control_area(gpui::WindowControlArea::Drag),
-                )
+                this.child(crate::caption_buttons::drag_area(window))
             })
-            .when(cfg!(target_os = "macos"), |this| {
-                this.on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-            })
-            .when(client && cfg!(target_os = "linux"), |this| {
+            .when(cfg!(not(windows)), |this| {
                 this.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.moving = true),
@@ -518,14 +496,20 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.moving = false),
                 )
-                .on_mouse_move(cx.listener(|this, _, window, _| {
-                    if std::mem::take(&mut this.moving) {
-                        window.start_window_move();
-                    }
-                }))
+                .on_mouse_move(
+                    cx.listener(|this, event: &gpui::MouseMoveEvent, window, _| {
+                        if std::mem::take(&mut this.moving) && event.dragging() {
+                            crate::os::move_window(window);
+                        }
+                    }),
+                )
                 .on_click(|event, window, _| {
                     if event.click_count() == 2 {
-                        window.zoom_window();
+                        if cfg!(target_os = "macos") {
+                            window.titlebar_double_click();
+                        } else {
+                            window.zoom_window();
+                        }
                     }
                 })
             })

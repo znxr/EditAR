@@ -255,7 +255,7 @@ fn install(cx: &mut App) {
                 let windows = open_windows(cx);
                 windows
                     .iter()
-                    .for_each(|window| window.read(cx).hold_all(cx));
+                    .for_each(|window| window.read(cx).hold_all(false, cx));
                 let roots: Vec<PathBuf> = windows
                     .iter()
                     .flat_map(|window| {

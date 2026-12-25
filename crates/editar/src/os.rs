@@ -247,6 +247,23 @@ pub fn join_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn move_window(window: &gpui::Window) {
+    window.start_window_move();
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn move_window(_: &gpui::Window) {
+    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let event: *mut Object = msg_send![app, currentEvent];
+        let window: *mut Object = msg_send![event, window];
+        let _: () = msg_send![window, performWindowDragWithEvent: event];
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
 pub fn blur(on: bool) {

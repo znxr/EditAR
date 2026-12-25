@@ -175,7 +175,7 @@ const RENAMED: [(&str, &str); 4] = [
     ("bladeFormatter.format", "blade-formatter"),
     ("bladeFormatter", "blade-formatter"),
 ];
-const HELD_GLOBALLY: [&str; 9] = [
+const HELD_GLOBALLY: [&str; 10] = [
     "font_size",
     "font_family",
     "ui_font_size",
@@ -185,6 +185,7 @@ const HELD_GLOBALLY: [&str; 9] = [
     "glass",
     "ai",
     "restore_tabs",
+    "keep_unsaved",
 ];
 
 #[derive(Default, Debug)]
@@ -372,6 +373,7 @@ fn simple(
             &[("on", "New window"), ("off", "This window")],
         ),
         "window.restoreWindows" => unless("restore_tabs", &["none"]),
+        "files.hotExit" => unless("keep_unsaved", &["off"]),
         "explorer.autoReveal" => unless("explorer_reveal", &[]),
         "chat.disableAIFeatures" => Some(vec![("ai", json!(!value.as_bool()?))]),
         "scm.defaultViewMode" => Some(vec![("git_tree", json!(value == "tree"))]),

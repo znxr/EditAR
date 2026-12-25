@@ -2,6 +2,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -10,6 +11,8 @@ use super::*;
 const VERSIONS: usize = 100;
 const LARGE: usize = 4_000_000;
 const DAYS: u128 = 60;
+
+static RUN: LazyLock<u64> = LazyLock::new(|| now() as u64);
 
 fn folder(kind: &str) -> PathBuf {
     let folder = settings::data_dir().join(kind);
@@ -134,36 +137,51 @@ pub fn tidy(cx: &App) {
     .detach();
 }
 
-struct Draft {
+pub(super) struct Draft {
     file: PathBuf,
     path: Option<PathBuf>,
+    root: Option<PathBuf>,
     name: String,
     text: String,
+    disk: Option<String>,
+    left: bool,
+    at: u64,
+    caret: Option<u64>,
+}
+
+pub(super) fn is_draft(file: &Path) -> bool {
+    file.parent() == Some(&folder("unsaved"))
+}
+
+pub(super) fn read_draft(file: PathBuf) -> Option<Draft> {
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+    let word = |key: &str| saved[key].as_str().map(str::to_string);
+    (saved["process"] != json!(*RUN)).then_some(Draft {
+        file,
+        path: word("path").map(PathBuf::from),
+        root: word("root").map(PathBuf::from),
+        name: word("name").unwrap_or_default(),
+        text: word("text")?,
+        disk: word("disk"),
+        left: saved["process"].is_null(),
+        at: saved["at"].as_u64().unwrap_or(u64::MAX),
+        caret: saved["caret"].as_u64(),
+    })
 }
 
 fn drafts() -> Vec<Draft> {
     let files = fs::read_dir(folder("unsaved"))
         .into_iter()
         .flatten()
-        .flatten()
-        .map(|entry| entry.path());
-    files
-        .filter_map(|file| {
-            let saved: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
-            let text = saved["text"].as_str()?.to_string();
-            (saved["process"] != json!(std::process::id())).then(|| Draft {
-                file,
-                path: saved["path"].as_str().map(PathBuf::from),
-                name: saved["name"].as_str().unwrap_or_default().into(),
-                text,
-            })
-        })
-        .collect()
+        .flatten();
+    let mut found: Vec<_> = files.filter_map(|file| read_draft(file.path())).collect();
+    found.sort_by_key(|draft| draft.at);
+    found
 }
 
-fn draft_file(editor: &Entity<Editor>, cx: &App) -> PathBuf {
+pub(super) fn draft_file(editor: &Entity<Editor>, cx: &App) -> PathBuf {
     let name = editor.read(cx).path.as_ref().map_or_else(
-        || format!("{}-{}", std::process::id(), editor.entity_id()),
+        || format!("{}-{}", *RUN, editor.entity_id()),
         |path| path.to_string_lossy().into_owned(),
     );
     folder("unsaved").join(format!("{}.json", code(&name)))
@@ -178,62 +196,67 @@ pub fn can_hold(editor: &Editor) -> bool {
             .is_some_and(|path| crate::git::writer::is_secret(&path.to_string_lossy()))
 }
 
-fn write_draft(file: &PathBuf, path: Option<PathBuf>, name: &str, text: &str) {
-    let _ = settings::write_json(
-        file,
-        &json!({ "process": std::process::id(), "path": path, "name": name, "text": text }),
-    );
-}
-
 impl Workspace {
+    fn draft(&self, editor: &Entity<Editor>, left: bool, cx: &App) -> impl FnOnce() + Send + use<> {
+        let file = draft_file(editor, cx);
+        let root = self.folders.first().map(|folder| folder.root.clone());
+        let at = self.editors().iter().position(|one| one == editor);
+        let own = editor.read(cx);
+        let (path, name) = (own.path.clone(), own.buffer.lang.id);
+        let caret = own.buffer.selections.last().map(|one| one.head);
+        let (rope, disk) = (own.buffer.rope.clone(), own.disk.clone());
+        move || {
+            let _ = settings::write_json(
+                &file,
+                &json!({
+                    "process": (!left).then_some(*RUN),
+                    "path": path,
+                    "root": root,
+                    "name": name,
+                    "text": rope.to_string(),
+                    "disk": disk.map(|disk| code(&disk)),
+                    "at": at,
+                    "caret": caret,
+                }),
+            );
+        }
+    }
+
     pub(super) fn hold_draft(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let id = editor.entity_id();
-        if !editor.read(cx).buffer.is_dirty() {
+        if !editor.read(cx).unsaved() {
             return self.drop_draft(editor, cx);
         }
         let weak = editor.downgrade();
-        let file = draft_file(editor, cx);
         self.drafts.insert(
-            id,
-            cx.spawn(async move |_, cx| {
+            editor.entity_id(),
+            cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(800))
                     .await;
-                let taken = weak
-                    .read_with(cx, |editor, _| {
-                        can_hold(editor).then(|| {
-                            (
-                                editor.path.clone(),
-                                editor.buffer.lang.id,
-                                editor.buffer.rope.clone(),
-                            )
-                        })
-                    })
-                    .ok();
-                if let Some((path, name, rope)) = taken.flatten() {
-                    cx.background_spawn(async move {
-                        write_draft(&file, path, name, &rope.to_string())
-                    })
-                    .await;
+                let write = this.read_with(cx, |this, cx| {
+                    let editor = weak.upgrade().filter(|one| can_hold(one.read(cx)))?;
+                    Some(this.draft(&editor, false, cx))
+                });
+                if let Ok(Some(write)) = write {
+                    cx.background_spawn(async move { write() }).await;
                 }
             }),
         );
     }
 
-    pub(super) fn hold_all(&self, cx: &App) {
-        for editor in self
-            .editors()
-            .iter()
-            .filter(|editor| editor.read(cx).buffer.is_dirty() && can_hold(editor.read(cx)))
-        {
-            let own = editor.read(cx);
-            write_draft(
-                &draft_file(editor, cx),
-                own.path.clone(),
-                own.buffer.lang.id,
-                &own.buffer.rope.to_string(),
-            );
+    pub(super) fn keeps(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+        let editor = editor.read(cx);
+        let waited = |path| self.waiters.contains_key(path);
+        can_hold(editor) && !editor.path.as_ref().is_some_and(waited)
+    }
+
+    pub(super) fn hold_all(&self, left: bool, cx: &App) {
+        for editor in self.editors() {
+            if editor.read(cx).unsaved() && self.keeps(&editor, cx) {
+                self.draft(&editor, left, cx)();
+            }
         }
+        self.remember(cx);
     }
 
     pub(super) fn drop_draft(&mut self, editor: &Entity<Editor>, cx: &App) {
@@ -242,45 +265,75 @@ impl Workspace {
         }
     }
 
-    pub fn recover(&mut self, blank: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut count = 0;
-        let projects =
-            crate::language::lsp::strings(&settings::state()["recents"]).unwrap_or_default();
-        let loose = |path: &Path| !projects.iter().any(|root| path.starts_with(root));
-        for draft in drafts() {
+    pub(super) fn bring(&mut self, draft: &Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let open = draft
+            .path
+            .as_ref()
+            .and_then(|path| self.editor_for(path, cx));
+        if open.is_none() {
             match &draft.path {
-                Some(path) if self.holds(path) || blank && loose(path) => {
-                    self.open(path.clone(), None, window, cx)
-                }
-                None if blank => {
-                    self.new_file(window, cx);
-                    if let (Some(editor), Some(lang)) = (
-                        self.active_editor(),
-                        Lang::all().find(|lang| lang.id == draft.name),
-                    ) {
-                        editor.update(cx, |editor, cx| editor.set_language(lang, cx));
-                    }
-                }
-                _ => continue,
+                Some(path) => self.open(path.clone(), None, window, cx),
+                None => self.new_file(window, cx),
             }
-            let Some(editor) = self
-                .active_editor()
-                .filter(|editor| editor.read(cx).path == draft.path)
-            else {
-                continue;
-            };
+        }
+        let Some(editor) = open
+            .or_else(|| self.active_editor())
+            .filter(|editor| editor.read(cx).path == draft.path)
+        else {
+            return;
+        };
+        if editor.read(cx).buffer.rope == draft.text.as_str() {
             let _ = fs::remove_file(&draft.file);
-            if editor.read(cx).buffer.rope == draft.text.as_str() {
-                continue;
+            return;
+        }
+        let lang = Lang::all().find(|lang| draft.path.is_none() && lang.id == draft.name);
+        let disk = editor.read(cx).disk.clone();
+        let stale = draft.disk.is_some() && draft.disk != disk.as_deref().map(code);
+        if let Some(path) = &draft.path {
+            keep(path, None, editor.read(cx).buffer.disk_text(), cx);
+        }
+        editor.update(cx, |editor, cx| {
+            if let Some(lang) = lang {
+                editor.set_language(lang, cx);
             }
-            if let Some(path) = &draft.path {
-                keep(path, None, editor.read(cx).buffer.disk_text(), cx);
+            if stale {
+                editor.disk = None;
             }
-            editor.update(cx, |editor, cx| {
-                editor.buffer.replace_all(&draft.text);
-                editor.edited(cx);
-            });
-            count += 1;
+            editor.buffer.replace_all(&draft.text);
+            editor.edited(cx);
+            if let Some(caret) = draft.caret {
+                editor.go_to(caret as usize..caret as usize, cx);
+            }
+        });
+        self.draft(&editor, false, cx)();
+        if draft.file != draft_file(&editor, cx) {
+            let _ = fs::remove_file(&draft.file);
+        }
+        if stale {
+            let title = editor.read(cx).title.clone();
+            self.toast(
+                format!("{title} changed on disk while it was closed. Your version is here, and saving asks first"),
+                false,
+                cx,
+            );
+        }
+    }
+
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.items.get(self.active).map(Item::id);
+        let mut count = 0;
+        for draft in drafts() {
+            let root = draft.root.as_ref().filter(|root| root.is_dir());
+            if root.is_none_or(|root| self.has_root(root))
+                || draft.path.as_ref().is_some_and(|path| self.holds(path))
+            {
+                self.bring(&draft, window, cx);
+                count += !draft.left as usize;
+            }
+        }
+        let shown = self.items.iter().position(|item| Some(item.id()) == shown);
+        if let Some(ix) = shown.filter(|ix| *ix != self.active) {
+            self.activate(ix, window, cx);
         }
         if count > 0 {
             self.toast(

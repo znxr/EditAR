@@ -69,6 +69,7 @@ proactive_limit||The most times per hour that the agent acts on its own.
 agent_tools||Let the agent see and control EditAR.
 custom_commands||Your own commands for the palette.
 restore_tabs||Open the files you had when you come back to a project.
+keep_unsaved||Close without asking and bring back your notes and unsaved changes next time.
 crash_reports||Offer to tell the developers when EditAR closes on its own. Nothing is sent without you.
 updates||Look for new versions of EditAR when it starts and every few hours.
 open_project|This window;New window|Where projects open.

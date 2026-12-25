@@ -99,7 +99,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.catch_up(cx);
         let busy = self.terminals.read(cx).busy(cx);
         if busy > 0 {
@@ -130,7 +130,7 @@ impl Workspace {
             .editors()
             .iter()
             .chain(&self.peeks(cx))
-            .any(|editor| editor.read(cx).buffer.is_dirty())
+            .any(|editor| editor.read(cx).unsaved())
         {
             return true;
         }
@@ -144,13 +144,25 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
+        let keep = settings::flag("keep_unsaved", cx);
         let dirty = self
             .editors()
             .into_iter()
+            .filter(|editor| !keep || !self.keeps(editor, cx))
             .chain(self.peeks(cx))
-            .filter(|editor| editor.read(cx).buffer.is_dirty())
+            .filter(|editor| editor.read(cx).unsaved())
             .collect();
-        self.settle_these(dirty, window, cx, then);
+        let weak = cx.weak_entity();
+        self.settle_these(dirty, window, cx, move |window, cx| {
+            if keep {
+                weak.update(cx, |this, cx| {
+                    this.drafts.clear();
+                    this.hold_all(true, cx);
+                })
+                .ok();
+            }
+            then(window, cx);
+        });
     }
 
     pub(super) fn settle_these(

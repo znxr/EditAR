@@ -640,6 +640,12 @@ impl SettingsView {
                         cx,
                     ),
                     toggle(
+                        &["keep_unsaved"],
+                        "Keep unsaved changes",
+                        "Closes without asking. Your notes and unsaved changes are there when you come back.",
+                        cx,
+                    ),
+                    toggle(
                         &["explorer_reveal"],
                         "Follow the open file",
                         "Moves the explorer to it when you change tabs. If off, the button above the files takes you there.",

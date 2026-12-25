@@ -9,9 +9,9 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    Action, Bounds, ClickEvent, Decorations, DismissEvent, DragMoveEvent, EntityId, FocusHandle,
-    Focusable, MouseButton, PathPromptOptions, PromptLevel, ScrollHandle, StyleRefinement,
-    Subscription, Task, canvas,
+    Action, Bounds, ClickEvent, DismissEvent, DragMoveEvent, EntityId, FocusHandle, Focusable,
+    MouseButton, PathPromptOptions, PromptLevel, ScrollHandle, StyleRefinement, Subscription, Task,
+    canvas,
 };
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
@@ -795,7 +795,7 @@ impl Workspace {
         if restore {
             self.restore_panes(&session, window, cx);
         }
-        self.recover(false, window, cx);
+        self.recover(window, cx);
         folders::note_recent(&root);
         if self.right {
             self.agent.update(cx, |agent, cx| agent.opened(cx));

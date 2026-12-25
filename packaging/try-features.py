@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import ctypes
 import json
 import os
 import shutil
@@ -117,11 +118,48 @@ def run(*command, cwd=None):
     return subprocess.run([program, *command[1:]], cwd=cwd or WORK, check=True)
 
 
-def start(folder, **more):
+def place():
+    if MAC:
+        asked = ["osascript", "-e", 'tell application "System Events" to get position of window 1 of process "editar"']
+        return [int(part) for part in subprocess.run(asked, check=True, capture_output=True, text=True).stdout.split(",")]
+    bounds = (ctypes.c_long * 4)()
+    ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(ctypes.windll.user32.GetForegroundWindow()), bounds)
+    return list(bounds[:2])
+
+
+def mouse(kind, x, y):
+    if not MAC:
+        ctypes.windll.user32.SetCursorPos(x, y)
+        return ctypes.windll.user32.mouse_event({"down": 2, "up": 4}.get(kind, 1), 0, 0, 0, 0)
+
+    class Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    screen = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    screen.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    screen.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Point, ctypes.c_uint32]
+    screen.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    screen.CGEventPost(0, screen.CGEventCreateMouseEvent(None, {"move": 5, "down": 1, "drag": 6, "up": 2}[kind], Point(x, y), 0))
+
+
+def drag_window(when, down=14):
+    left, top = place()
+    x, y = left + 160, top + down
+    for kind, by in [("move", -4), ("move", 0), ("down", 0), *(("drag", 4 * step) for step in range(1, 11)), ("up", 40)]:
+        mouse(kind, x + by, y + by)
+        time.sleep(0.1)
+    time.sleep(1)
+    now = place()
+    print(f"the window went from {left}, {top} to {now[0]}, {now[1]}", flush=True)
+    check(f"the window moves by its title bar {when}", now[0] > left + 10 and now[1] > top + 10)
+
+
+def start(folder, fresh=True, **more):
     global app
     for name in ("config", "state", "data", "cache"):
         os.environ[f"XDG_{name.upper()}_HOME"] = str(BASE / name)
-    shutil.rmtree(BASE / "data/editar/unsaved", ignore_errors=True)
+    if fresh:
+        shutil.rmtree(BASE / "data/editar/unsaved", ignore_errors=True)
     settings = {
         "glass": False,
         "restore_tabs": False,
@@ -627,6 +665,31 @@ def basics():
     stop()
 
 
+def notes():
+    folder = WORK / "keep"
+    save("keep/plain.txt", "One line\n")
+    start(folder)
+    drag_window("in a project")
+    drag_window("near its lower edge", 34)
+    shot("notes-1-moved")
+    open_file("plain.txt")
+    write("Mine ")
+    press("n", control=True)
+    write("A loose note")
+    press("q", control=True, wait=4)
+    if not check("notes: closing asks nothing", app.poll() is not None):
+        stop()
+    kept = [json.loads(path.read_text(encoding="utf-8"))["text"] for path in (BASE / "data/editar/unsaved").glob("*.json")]
+    check("notes: both texts are kept", sorted(kept) == ["A loose note", "Mine One line\n"])
+    start(folder, fresh=False)
+    shot("notes-2-back")
+    press("s", control=True, wait=2)
+    shot("notes-3-save")
+    press("Escape")
+    is_open("after bringing the notes back")
+    stop()
+
+
 def hunt():
     folder = WORK / "hunt"
     git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder)
@@ -669,6 +732,7 @@ def main():
     is_open("after everything else")
     stop()
     basics()
+    notes()
     hunt()
     references()
     routes()

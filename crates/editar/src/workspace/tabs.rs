@@ -130,7 +130,17 @@ impl Workspace {
         let panes: Vec<_> = (0..=self.panes.others.len())
             .map(|ix| {
                 let pane = self.shown_pane(ix);
-                let paths: Vec<_> = pane.items.iter().map(|item| item.path(cx)).collect();
+                let place = |item: &Item| match item {
+                    Item::Editor(editor)
+                        if editor.read(cx).path.is_none()
+                            && editor.read(cx).unsaved()
+                            && history::can_hold(editor.read(cx)) =>
+                    {
+                        Some(history::draft_file(editor, cx))
+                    }
+                    item => item.path(cx),
+                };
+                let paths: Vec<_> = pane.items.iter().map(place).collect();
                 let active = paths.iter().take(pane.active).flatten().count();
                 let pinned = paths.iter().take(pane.pinned).flatten().count();
                 let tabs: Vec<_> = paths.into_iter().flatten().collect();
@@ -427,9 +437,7 @@ impl Workspace {
             );
         }
         let dirty = match &item {
-            Item::Editor(editor)
-                if editor.read(cx).buffer.is_dirty() && !self.has_twin(editor, cx) =>
-            {
+            Item::Editor(editor) if editor.read(cx).unsaved() && !self.has_twin(editor, cx) => {
                 Some(editor.clone())
             }
             _ => None,

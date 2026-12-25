@@ -300,7 +300,11 @@ impl Workspace {
                 self.add_pane();
             }
             for (at, file) in files {
-                self.open(file, None, window, cx);
+                if !history::is_draft(&file) {
+                    self.open(file, None, window, cx);
+                } else if let Some(draft) = history::read_draft(file) {
+                    self.bring(&draft, window, cx);
+                }
                 self.pinned += (at < number(&pane["pinned"])) as usize;
             }
             self.pinned = self.pinned.min(self.items.len());

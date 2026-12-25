@@ -1,6 +1,4 @@
-use gpui::{
-    Decorations, EventEmitter, FocusHandle, Focusable, MouseButton, ScrollHandle, Subscription,
-};
+use gpui::{EventEmitter, FocusHandle, Focusable, MouseButton, ScrollHandle, Subscription};
 use serde_json::{Value, json};
 use ui::{
     ProgressBar, Switch, WithBar,
@@ -610,7 +608,6 @@ impl Render for Onboarding {
             Step::Ready => self.render_ready(cx).into_any_element(),
         };
         let caption = CaptionButtons::for_window(window);
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let last = self.step == Step::Ready;
         let dots = h_flex().gap_1p5().children((0..steps.len()).map(|ix| {
             div()
@@ -625,11 +622,15 @@ impl Render for Onboarding {
         }));
         let bar = h_flex()
             .id("tour-bar")
+            .relative()
             .flex_none()
             .w_full()
             .h(rems_from_px(40.))
             .justify_end()
-            .when(client, |this| {
+            .when(cfg!(windows), |this| {
+                this.child(crate::caption_buttons::drag_area(window))
+            })
+            .when(cfg!(not(windows)), |this| {
                 this.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.moving = true),
@@ -638,11 +639,13 @@ impl Render for Onboarding {
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.moving = false),
                 )
-                .on_mouse_move(cx.listener(|this, _, window, _| {
-                    if std::mem::take(&mut this.moving) {
-                        window.start_window_move();
-                    }
-                }))
+                .on_mouse_move(cx.listener(
+                    |this, event: &gpui::MouseMoveEvent, window, _| {
+                        if std::mem::take(&mut this.moving) && event.dragging() {
+                            crate::os::move_window(window);
+                        }
+                    },
+                ))
             })
             .children(caption);
         let footer = h_flex()

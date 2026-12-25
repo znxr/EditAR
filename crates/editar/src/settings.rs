@@ -226,6 +226,7 @@ pub fn defaults() -> Value {
         "proactive_limit": 12,
         "custom_commands": [],
         "restore_tabs": true,
+        "keep_unsaved": true,
         "updates": true,
         "crash_reports": true,
         "open_project": "This window",

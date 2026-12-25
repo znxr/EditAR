@@ -4,6 +4,19 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.5] - 2026-12-25
+
+### New
+
+- **Your notes stay.** Close EditAR without saving and your blank notes and unsaved changes are there when you come back, in the same tabs. If a file changed in the meantime, EditAR tells you and asks before replacing it. Prefer to be asked when closing? Turn off "Keep unsaved changes" in Settings.
+
+### Fixed
+
+- On Windows the window moves again when you drag it by the title bar, also on the welcome screen, and its top edge can be resized.
+- On macOS the whole title bar moves the window, not only its upper part.
+- On Linux with X11 the window also moves from the title bar of EditAR.
+- On Linux, the close button no longer skips the check for running terminals.
+
 ## [0.1.4] - 2026-12-25
 
 ### New

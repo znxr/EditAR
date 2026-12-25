@@ -341,7 +341,7 @@ fn main() {
         workspace::history::tidy(cx);
         if let Some(window) = windows(cx).first() {
             let _ = window.update(cx, |workspace, window, cx| {
-                workspace.recover(true, window, cx);
+                workspace.recover(window, cx);
                 workspace.ask_about_crash(window, cx);
                 workspace::updates::greet(workspace, cx);
                 if let Some(ready) = ready {
