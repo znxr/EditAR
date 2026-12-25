@@ -4,7 +4,7 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
-## [0.1.4] - Unreleased
+## [0.1.4] - 2026-12-25
 
 ### New
 
