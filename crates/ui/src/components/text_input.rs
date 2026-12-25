@@ -205,6 +205,11 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn mark_all(&mut self, cx: &mut Context<Self>) {
+        self.selection.set(0, self.text.len());
+        cx.notify();
+    }
+
     pub fn set_placeholder(
         &mut self,
         placeholder: impl Into<SharedString>,

@@ -346,27 +346,6 @@ pub fn use_shell_path() {
     unsafe { std::env::set_var("PATH", all.join(":")) };
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_web_links_leave_the_editor() {
-        assert!(is_web("https://a.b") && is_web("HTTP://a.b") && is_web("mailto:a@b.c"));
-        assert!(!is_web("file:///x.desktop") && !is_web("javascript://x") && !is_web("vscode://x"));
-    }
-
-    #[test]
-    fn finds_programs() {
-        assert!(
-            on_path(if cfg!(windows) { "cmd" } else { "sh" })
-                .is_some_and(|path| path.is_absolute())
-        );
-        assert_eq!(on_path("surely-not-a-program"), None);
-        assert_eq!(slashed(Path::new("a").join("b").as_path()), "a/b");
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
     pub day: i64,
@@ -403,5 +382,26 @@ fn at(local: i64) -> Clock {
         day,
         weekday: (day + 3).rem_euclid(7) as usize,
         minute: (local.rem_euclid(86_400) / 60) as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_links_leave_the_editor() {
+        assert!(is_web("https://a.b") && is_web("HTTP://a.b") && is_web("mailto:a@b.c"));
+        assert!(!is_web("file:///x.desktop") && !is_web("javascript://x") && !is_web("vscode://x"));
+    }
+
+    #[test]
+    fn finds_programs() {
+        assert!(
+            on_path(if cfg!(windows) { "cmd" } else { "sh" })
+                .is_some_and(|path| path.is_absolute())
+        );
+        assert_eq!(on_path("surely-not-a-program"), None);
+        assert_eq!(slashed(Path::new("a").join("b").as_path()), "a/b");
     }
 }

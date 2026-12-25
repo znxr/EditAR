@@ -164,7 +164,10 @@ impl Search {
     }
 
     pub fn seed(&mut self, text: String, cx: &mut Context<Self>) {
-        self.query.update(cx, |input, cx| input.set_text(text, cx));
+        self.query.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            input.mark_all(cx);
+        });
         self.run(cx);
     }
 

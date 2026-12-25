@@ -269,7 +269,8 @@ impl Workspace {
 
     pub(super) fn edit_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((title, mut files, pattern)) = self.search.read(cx).wanted(cx) else {
-            return self.show_panel(Panel::Search, window, cx);
+            self.toast("Search for something first", false, cx);
+            return self.reveal_panel(Panel::Search, window, cx);
         };
         for file in &mut files {
             file.text = self.text_of(&file.path, cx);
