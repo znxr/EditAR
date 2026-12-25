@@ -98,6 +98,8 @@ impl Workspace {
             Item::Api(view) => view.clone().into_any_element(),
             Item::Toolbox(view) => view.clone().into_any_element(),
             Item::Report(view) => view.clone().into_any_element(),
+            Item::Hunt(view) => view.clone().into_any_element(),
+            Item::Film(view) => view.clone().into_any_element(),
             Item::Themes(view) => view.clone().into_any_element(),
             Item::Icons(view) => view.clone().into_any_element(),
             Item::Agents(view) => view.clone().into_any_element(),

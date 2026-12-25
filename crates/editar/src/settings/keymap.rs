@@ -63,6 +63,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-i" => AskAgent,
         "secondary-shift-e" => ShowExplorer,
         "secondary-shift-f" => ShowSearch,
+        "secondary-k secondary-f" => EditResults,
         "ctrl-shift-g" => ShowGit,
         "secondary-alt-g" => OpenGraph,
         "secondary-alt-r" => ShowApi,
@@ -150,6 +151,17 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "f3" => FindNext,
         "shift-f3" => FindPrevious,
     );
+    for context in [
+        "LogView",
+        "GitGraph",
+        "PullsPanel",
+        "ComparePanel",
+        "TicketsPanel",
+        "ApiPanel",
+        "Settings",
+    ] {
+        bind!(all, Some(context), "secondary-f" => Find);
+    }
     if mac {
         bind!(all, Some("Editor"),
             "alt-left" => MoveWordLeft,
@@ -241,6 +253,8 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "ctrl-shift-space" => SignatureHelp,
         "secondary-k secondary-i" => Hover,
         "f12" => GoToDefinition,
+        "alt-f12" => PeekDefinition,
+        "shift-alt-f12" => PeekReferences,
         "ctrl-f12" => GoToImplementation,
         "secondary-shift-j" => JoinLines,
         "shift-alt-i" => CursorsAtLineEnds,

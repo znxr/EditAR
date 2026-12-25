@@ -56,7 +56,10 @@ pub struct Custom {
     pub run: String,
     pub key: String,
     pub confirm: bool,
+    pub button: String,
 }
+
+pub const BUTTONS: [(&str, &str); 3] = [("", "None"), ("run", "Run"), ("build", "Build")];
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -73,6 +76,7 @@ impl Custom {
             run: text("run"),
             key: text("key"),
             confirm: value["confirm"] == true,
+            button: text("button"),
         };
         (!custom.name.is_empty()
             && !custom.run.is_empty()
@@ -81,7 +85,7 @@ impl Custom {
     }
 
     fn write(&self) -> Value {
-        json!({ "name": self.name, "kind": self.kind, "run": self.run, "key": self.key, "confirm": self.confirm })
+        json!({ "name": self.name, "kind": self.kind, "run": self.run, "key": self.key, "confirm": self.confirm, "button": self.button })
     }
 
     pub fn icon(&self) -> IconName {
@@ -207,6 +211,19 @@ pub fn fill(text: &str, kind: &str, slots: &[(&str, String)]) -> Result<String, 
     Ok(out + rest)
 }
 
+pub fn from_here(text: String, root: &Path) -> String {
+    let program = text.split_whitespace().next().unwrap_or_default();
+    if !program.is_empty()
+        && !program.contains(['/', '\\'])
+        && root.join(program).is_file()
+        && crate::os::on_path(program).is_none()
+    {
+        let here = if cfg!(windows) { ".\\" } else { "./" };
+        return format!("{here}{}", text.trim_start());
+    }
+    text
+}
+
 fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| {
@@ -263,6 +280,7 @@ struct Draft {
     kind: usize,
     key: String,
     confirm: bool,
+    button: String,
     local: bool,
     issue: Option<SharedString>,
 }
@@ -305,6 +323,10 @@ impl CommandsView {
                 .map(|(one, _)| one.key.clone())
                 .unwrap_or_default(),
             confirm: from.as_ref().is_some_and(|(one, _)| one.confirm),
+            button: from
+                .as_ref()
+                .map(|(one, _)| one.button.clone())
+                .unwrap_or_default(),
             local: from.as_ref().is_some_and(|(_, local)| *local),
             issue: None,
         });
@@ -312,6 +334,21 @@ impl CommandsView {
         self.run.update(cx, |input, cx| input.set_text(run, cx));
         self.choose(kind, cx);
         self.name.read(cx).focus(window);
+    }
+
+    pub fn assign(&mut self, button: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = all(self.root.as_deref(), cx)
+            .into_iter()
+            .find(|(one, _)| one.button == button);
+        let fresh = found.is_none();
+        self.edit(found, window, cx);
+        if let Some(draft) = self.draft.as_mut().filter(|_| fresh) {
+            draft.button = button.into();
+            draft.local = self.root.is_some();
+            self.name
+                .update(cx, |input, cx| input.set_text("Run project", cx));
+            self.run.read(cx).focus(window);
+        }
     }
 
     fn choose(&mut self, kind: usize, cx: &mut Context<Self>) {
@@ -360,6 +397,7 @@ impl CommandsView {
             run: self.run.read(cx).text().trim().into(),
             key: draft.key,
             confirm: draft.confirm,
+            button: draft.button,
         };
         let place = self.root.as_deref().filter(|_| draft.local);
         let was = draft.was.as_ref();
@@ -380,6 +418,17 @@ impl CommandsView {
         }
         if let Some((name, local)) = was {
             remove(name, self.root.as_deref().filter(|_| *local), cx);
+        }
+        let rivals = own(place, cx).into_iter();
+        for one in rivals.filter(|one| !one.button.is_empty() && one.button == custom.button) {
+            save(
+                Custom {
+                    button: String::new(),
+                    ..one
+                },
+                place,
+                cx,
+            );
         }
         save(custom, place, cx);
         self.draft = None;
@@ -509,6 +558,22 @@ impl CommandsView {
                     )
                     .child(Label::new("Ask before running it")),
             )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new("Button of the title bar that runs it"))
+                    .children(BUTTONS.map(|(button, title)| {
+                        Button::new(SharedString::from(format!("command-button-{title}")), title)
+                            .size(ButtonSize::Compact)
+                            .selected(draft.button == button)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(draft) = &mut this.draft {
+                                    draft.button = button.into();
+                                }
+                                cx.notify();
+                            }))
+                    })),
+            )
             .when(self.root.is_some(), |this| {
                 this.child(
                     h_flex()
@@ -590,6 +655,16 @@ impl Render for CommandsView {
                                     .mono()
                                     .truncate(),
                             ),
+                    )
+                    .children(
+                        BUTTONS[1..]
+                            .iter()
+                            .find(|(button, _)| *button == custom.button)
+                            .map(|(_, title)| {
+                                Label::new(format!("{title} button"))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Accent)
+                            }),
                     )
                     .when(local, |this| {
                         this.child(
@@ -678,6 +753,19 @@ mod tests {
             fill("Explain {file}", "agent").unwrap(),
             "Explain /a b/c.php"
         );
+    }
+
+    #[test]
+    fn finds_scripts_of_the_project() {
+        let root = std::env::temp_dir().join(format!("editar-run-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("play.bat"), "").unwrap();
+        let here = if cfg!(windows) { ".\\" } else { "./" };
+        let told = |text: &str| from_here(text.into(), &root);
+        assert_eq!(told("play.bat fast"), format!("{here}play.bat fast"));
+        assert_eq!(told("bin/play.bat"), "bin/play.bat");
+        assert_eq!(told("cargo run"), "cargo run");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

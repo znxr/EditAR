@@ -909,6 +909,13 @@ impl Editor {
             }
             state.tape.push(key.into());
         }
+        let idle = |vim: &Vim| vim.mode == Mode::Normal && vim.keys.is_empty();
+        if key == "<Esc>"
+            && (self.peek.is_some() || self.results.is_some())
+            && self.vim.as_ref().is_some_and(idle)
+        {
+            window.dispatch_action(Box::new(crate::editor::Escape), cx);
+        }
         let text = key.to_string();
         let paste = self
             .vim

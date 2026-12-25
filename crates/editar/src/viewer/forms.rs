@@ -468,6 +468,45 @@ fn env_fields(text: &str) -> Vec<Field> {
     out
 }
 
+fn bare(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    let (mut at, mut comma) = (0, None);
+    while at < out.len() {
+        match out[at] {
+            b'"' => {
+                comma = None;
+                at += 1;
+                while at < out.len() && out[at] != b'"' {
+                    at += 1 + (out[at] == b'\\') as usize;
+                }
+            }
+            b'/' if text[at..].starts_with("//") || text[at..].starts_with("/*") => {
+                let close = if out[at + 1] == b'/' { "\n" } else { "*/" };
+                let end = text[at + 2..]
+                    .find(close)
+                    .map_or(out.len(), |ix| at + 2 + ix + close.len());
+                for byte in &mut out[at..end] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
+                at = end;
+                continue;
+            }
+            b',' => comma = Some(at),
+            b'}' | b']' => {
+                if let Some(comma) = comma.take() {
+                    out[comma] = b' ';
+                }
+            }
+            byte if byte.is_ascii_whitespace() => {}
+            _ => comma = None,
+        }
+        at += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 fn fields(text: &str, format: Format, lang: &Lang) -> Option<Vec<Field>> {
     if text.len() > MAX_FORM {
         return None;
@@ -475,7 +514,11 @@ fn fields(text: &str, format: Format, lang: &Lang) -> Option<Vec<Field>> {
     if format == Format::Env {
         return Some(env_fields(text));
     }
-    let tree = lang.tree(text)?;
+    let tree = if format == Format::Json {
+        lang.tree(&bare(text))
+    } else {
+        lang.tree(text)
+    }?;
     if tree.root_node().has_error() {
         return None;
     }
@@ -560,7 +603,7 @@ fn insertion(
     };
     let Some(last) = last else {
         return match (format, range) {
-            (Format::Json, None) => match text.find('{') {
+            (Format::Json, None) => match bare(text).find('{') {
                 Some(at) => (at + 1, format!("\n  {item}\n")),
                 None => (text.len(), format!("{{\n  {item}\n}}\n")),
             },
@@ -1295,6 +1338,13 @@ impl Render for FormView {
             .on_action(
                 cx.listener(|this, _: &PreviousField, window, cx| this.step(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                if this.fields.is_some() {
+                    this.search.read(cx).focus(window)
+                } else {
+                    cx.propagate()
+                }
+            }))
             .on_action(cx.listener(|this, _: &UndoField, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &RedoField, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
@@ -1612,6 +1662,22 @@ mod tests {
             add(text, "a.toml", None),
             text.replace("\"x\"\n", "\"x\"\nk = \"\"\n")
         );
+    }
+
+    #[test]
+    fn json_with_comments() {
+        let text = "// {a}\n// \"b\"\n{\n  // c, }\n  \"lsp\": {\n    /* ñ */\n    \"ols\": [\n      { \"name\": \"x // y\", \"path\": \"../y\" }, // z\n    ],\n    // \"q\": 1,\n  },\n}\n";
+        let (fields, _) = parse(text, "a.jsonc");
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[3].value, Value::Text("x // y".into(), Quote::Double));
+        assert_eq!(set(text, "a.jsonc", "path", "z"), text.replace("../y", "z"));
+        let (left, _) = parse(&add(text, "a.jsonc", None), "a.jsonc");
+        assert_eq!(left.len(), 6);
+        assert_eq!(
+            add("// {a}\n{\n  // b\n}\n", "a.jsonc", None),
+            "// {a}\n{\n  \"k\": \"\"\n\n  // b\n}\n"
+        );
+        assert!(parse("// a\n// b\n", "a.jsonc").0.is_empty());
     }
 
     #[test]

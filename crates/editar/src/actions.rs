@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use ui::prelude::*;
 
 use crate::{
-    api, cryo,
+    api,
+    commands::Custom,
+    cryo,
     debug::{Adapter, Launch},
     docker, git,
     git::diff::Side,
@@ -111,6 +113,20 @@ impl FileAction {
                 })
             })
     }
+}
+
+pub fn assigned(custom: &Custom) -> FileAction {
+    let icon = if custom.button == "build" {
+        IconName::Hammer
+    } else {
+        IconName::Play
+    };
+    let ran = custom.clone();
+    let mut action = FileAction::new(custom.name.clone(), icon, move |this, window, cx| {
+        this.run_custom(ran.clone(), window, cx)
+    });
+    action.tip = custom.run.lines().next().unwrap_or_default().into();
+    action
 }
 
 pub fn quote(text: &str) -> String {

@@ -760,6 +760,9 @@ impl Render for ComparePanel {
             .size_full()
             .key_context("ComparePanel")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.filter.read(cx).focus(window)
+            }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &SelectPrevious, window, cx| this.step(-1, window, cx)),

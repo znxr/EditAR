@@ -17,12 +17,38 @@ use regex::Regex;
 use ui::{Clipped, CountBadge, EmptyState, ListItem, SectionHeader, WithBar, prelude::*};
 
 use crate::{
-    editor, git,
-    workspace::{Target, act},
+    editor::{self, excerpts::Wanted, shape::Shape, syntax::Lang},
+    git,
+    workspace::{EditResults, Target, act},
 };
 
 const MAX_MATCHES: usize = 5_000;
 const MAX_FILE: u64 = 4_000_000;
+
+#[derive(Clone)]
+pub enum Finder {
+    Text(Regex),
+    Shape(Arc<Shape>),
+}
+
+impl Finder {
+    pub fn find(&self, path: &Path, text: &str) -> Vec<Range<usize>> {
+        match self {
+            Self::Text(pattern) => {
+                let hits = pattern.find_iter(text).map(|hit| hit.range());
+                hits.filter(|hit| !hit.is_empty()).collect()
+            }
+            Self::Shape(shape) => shape.find(text, Lang::for_path(path).comment),
+        }
+    }
+
+    pub fn change(&self, path: &Path, text: &str, with: &str) -> String {
+        match self {
+            Self::Text(pattern) => pattern.replace_all(text, with).into_owned(),
+            Self::Shape(shape) => shape.rewrite(text, Lang::for_path(path).comment, with),
+        }
+    }
+}
 
 struct Match {
     line: usize,
@@ -46,6 +72,8 @@ pub struct Search {
     case: bool,
     word: bool,
     regex: bool,
+    shape: bool,
+    with: Entity<TextInput>,
     files: Vec<Found>,
     status: SharedString,
     cancel: Arc<AtomicBool>,
@@ -55,7 +83,7 @@ pub struct Search {
     thinking: Option<Task<()>>,
     about: Option<(SharedString, bool)>,
     scroll: UniformListScrollHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Focusable for Search {
@@ -89,7 +117,17 @@ impl Search {
                 this.imagine(cx)
             }
         });
-        let subscriptions = [first, second, third];
+        let with = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder("Change to, e.g. total($2, $1)")
+                .icon(IconName::Pencil)
+        });
+        let fourth = cx.subscribe(&with, |_, _, event, cx| {
+            if *event == TextInputEvent::Submitted {
+                cx.defer(|cx| cx.dispatch_action(&EditResults))
+            }
+        });
+        let subscriptions = [first, second, third, fourth];
         Self {
             folders: Vec::new(),
             query,
@@ -97,6 +135,8 @@ impl Search {
             case: false,
             word: false,
             regex: false,
+            shape: false,
+            with,
             files: Vec::new(),
             status: "".into(),
             cancel: Default::default(),
@@ -117,6 +157,7 @@ impl Search {
 
     pub fn look_for(&mut self, text: &str, include: &str, regex: bool, cx: &mut Context<Self>) {
         self.regex = regex;
+        self.shape = false;
         self.include
             .update(cx, |input, cx| input.set_text(include, cx));
         self.seed(text.into(), cx);
@@ -183,13 +224,14 @@ impl Search {
             cx.notify();
             return;
         }
-        let pattern = match editor::pattern(&query, self.case, self.word, self.regex) {
-            Ok(pattern) => pattern,
-            Err(_) => {
-                self.status = "Invalid regular expression".into();
-                cx.notify();
-                return;
-            }
+        let Some(pattern) = self.finder(&query) else {
+            self.status = if self.shape {
+                "Write some code, with $1 for any piece".into()
+            } else {
+                "Invalid regular expression".into()
+            };
+            cx.notify();
+            return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -236,6 +278,39 @@ impl Search {
             .ok();
         }));
         cx.notify();
+    }
+
+    pub fn by_shape(&mut self, cx: &mut Context<Self>) {
+        self.shape = true;
+        self.run(cx);
+    }
+
+    fn finder(&self, query: &str) -> Option<Finder> {
+        if self.shape {
+            return Some(Finder::Shape(Arc::new(Shape::new(query)?)));
+        }
+        let pattern = editor::pattern(query, self.case, self.word, self.regex);
+        pattern.ok().map(Finder::Text)
+    }
+
+    pub fn change(&self, cx: &App) -> Option<String> {
+        let with = self.with.read(cx).text().to_string();
+        (self.shape && !with.is_empty()).then_some(with)
+    }
+
+    pub fn wanted(&self, cx: &App) -> Option<(SharedString, Vec<Wanted>, Finder)> {
+        let query = self.query.read(cx).text().to_string();
+        let pattern = self.finder(&query)?;
+        let files = self.files.iter().map(|file| Wanted {
+            path: file.path.clone(),
+            label: format!("{}/{}", file.folder, file.name)
+                .trim_start_matches('/')
+                .into(),
+            text: None,
+        });
+        let short: String = query.chars().take(24).collect();
+        (!self.files.is_empty())
+            .then(|| (format!("Results: {short}").into(), files.collect(), pattern))
     }
 
     fn rows(&self) -> Vec<(usize, Option<usize>)> {
@@ -309,7 +384,7 @@ fn find(
     label: &str,
     root: &Path,
     hidden: Gitignore,
-    pattern: &Regex,
+    pattern: &Finder,
     include: &str,
     cancel: &AtomicBool,
 ) -> Vec<Found> {
@@ -340,7 +415,7 @@ fn find(
             let Ok(text) = std::fs::read_to_string(entry.path()) else {
                 return ignore::WalkState::Continue;
             };
-            let matches = matches(&text, pattern);
+            let matches = matches(&text, pattern.find(entry.path(), &text));
             if !matches.is_empty() {
                 total.fetch_add(matches.len(), Ordering::Relaxed);
                 let (folder, name) = relative.rsplit_once('/').unwrap_or(("", &relative));
@@ -387,25 +462,21 @@ pub fn walker(root: &Path, hidden: Gitignore) -> ignore::WalkBuilder {
     walker
 }
 
-fn matches(text: &str, pattern: &Regex) -> Vec<Match> {
+fn matches(text: &str, hits: Vec<Range<usize>>) -> Vec<Match> {
     const BEFORE: usize = 40;
     const WIDTH: usize = 240;
     let mut out = Vec::new();
     let (mut line, mut start) = (1, 0);
-    for found in pattern
-        .find_iter(text)
-        .filter(|found| !found.is_empty())
-        .take(1_000)
-    {
-        while let Some(end) = text[start..found.start()].find('\n') {
+    for found in hits.into_iter().take(1_000) {
+        while let Some(end) = text[start..found.start].find('\n') {
             start += end + 1;
             line += 1;
         }
-        let end = text[found.start()..]
+        let end = text[found.start..]
             .find('\n')
-            .map_or(text.len(), |ix| found.start() + ix);
-        let lead = text[start..found.start()].len() - text[start..found.start()].trim_start().len();
-        let mut from = (start + lead).max(found.start().saturating_sub(BEFORE));
+            .map_or(text.len(), |ix| found.start + ix);
+        let lead = text[start..found.start].len() - text[start..found.start].trim_start().len();
+        let mut from = (start + lead).max(found.start.saturating_sub(BEFORE));
         while !text.is_char_boundary(from) {
             from += 1;
         }
@@ -415,9 +486,9 @@ fn matches(text: &str, pattern: &Regex) -> Vec<Match> {
         }
         out.push(Match {
             line,
-            column: text[start..found.start()].chars().count() + 1,
+            column: text[start..found.start].chars().count() + 1,
             text: text[from..to].trim_end_matches('\r').to_string().into(),
-            range: found.start() - from..(found.end().min(to).max(found.start()) - from),
+            range: found.start - from..(found.end.min(to).max(found.start) - from),
         });
     }
     for hit in &mut out {
@@ -446,6 +517,7 @@ impl Render for Search {
                     match id {
                         "search-case" => this.case = !this.case,
                         "search-word" => this.word = !this.word,
+                        "search-shape" => this.shape = !this.shape,
                         _ => this.regex = !this.regex,
                     }
                     this.run(cx);
@@ -455,13 +527,32 @@ impl Render for Search {
             .size_full()
             .child(
                 SectionHeader::new("SEARCH")
-                    .action(toggle("search-case", "Aa", "Match case", self.case, cx))
-                    .action(toggle("search-word", "W", "Whole word", self.word, cx))
+                    .when(count > 0, |this| {
+                        this.action(
+                            IconButton::new("search-edit", IconName::Pencil)
+                                .size(ButtonSize::Compact)
+                                .tooltip_with_action("Edit the results together", &EditResults, cx)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(EditResults), cx)
+                                }),
+                        )
+                    })
+                    .when(!self.shape, |this| {
+                        this.action(toggle("search-case", "Aa", "Match case", self.case, cx))
+                            .action(toggle("search-word", "W", "Whole word", self.word, cx))
+                            .action(toggle(
+                                "search-regex",
+                                ".*",
+                                "Regular expression",
+                                self.regex,
+                                cx,
+                            ))
+                    })
                     .action(toggle(
-                        "search-regex",
-                        ".*",
-                        "Regular expression",
-                        self.regex,
+                        "search-shape",
+                        "$1",
+                        "By structure: $1 and $2 are any piece of code, $* is anything",
+                        self.shape,
                         cx,
                     ))
                     .when(ai, |this| {
@@ -533,6 +624,7 @@ impl Render for Search {
                             }))
                     })
                     .child(self.query.clone())
+                    .when(self.shape, |this| this.child(self.with.clone()))
                     .child(self.include.clone())
                     .when(!self.status.is_empty(), |this| {
                         this.child(
@@ -608,7 +700,9 @@ mod tests {
     #[test]
     fn finds_lines_and_columns() {
         let pattern = editor::pattern("ñu", false, false, false).unwrap();
-        let hits = matches("a\n\n    xx ñu yy ñu\nñu", &pattern);
+        let text = "a\n\n    xx ñu yy ñu\nñu";
+        let hits = Finder::Text(pattern).find("a".as_ref(), text);
+        let hits = matches(text, hits);
         assert_eq!(
             hits.iter()
                 .map(|hit| (hit.line, hit.column))

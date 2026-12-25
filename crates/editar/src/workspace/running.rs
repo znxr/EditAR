@@ -77,6 +77,12 @@ impl Workspace {
             Ok(text) => text,
             Err(issue) => return self.toast(format!("{}: {issue}", custom.name), true, cx),
         };
+        let text = match root.as_deref() {
+            Some(root) if ["terminal", "background"].contains(&custom.kind.as_str()) => {
+                commands::from_here(text, root)
+            }
+            _ => text,
+        };
         match custom.kind.as_str() {
             "terminal" => self.run_in_terminal(Some(custom.name), text, root, window, cx),
             "agent" => {
@@ -166,6 +172,34 @@ impl Workspace {
         }
     }
 
+    pub fn ask_agent(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.right {
+            self.toggle_agent(window, cx);
+        }
+        self.mate = None;
+        self.agent.update(cx, |agent, cx| agent.ask(text, cx));
+    }
+
+    pub fn open_hunt(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<HuntView> {
+        let mut items = self.items.iter().enumerate();
+        let known = items.find_map(|(ix, item)| match item {
+            Item::Hunt(view) if view.read(cx).folder == folder => Some((ix, view.clone())),
+            _ => None,
+        });
+        if let Some((ix, view)) = known {
+            self.activate(ix, window, cx);
+            return view;
+        }
+        let view = cx.new(|cx| HuntView::new(folder, cx));
+        self.add(Item::Hunt(view.clone()), window, cx);
+        view
+    }
+
     pub fn run_in_terminal(
         &mut self,
         name: Option<String>,
@@ -241,7 +275,16 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn find_assigned(&mut self, cx: &App) {
+        self.assigned = commands::all(self.root.as_deref(), cx)
+            .iter()
+            .filter(|(one, _)| !one.button.is_empty())
+            .map(|(one, _)| actions::assigned(one))
+            .collect();
+    }
+
     pub(super) fn find_runs(&mut self, cx: &App) {
+        self.find_assigned(cx);
         let path = self.active_path(cx);
         let found = self
             .active_editor()
@@ -367,7 +410,7 @@ impl Workspace {
         &mut self,
         _: &Entity<Tests>,
         event: &TestEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -377,6 +420,12 @@ impl Workspace {
                 cx.notify();
             }
             TestEvent::Message(text, error) => self.toast(text.clone(), *error, cx),
+            TestEvent::Hunt(folder, command, kept) => {
+                let view = self.open_hunt(folder.clone(), window, cx);
+                view.update(cx, |view, cx| {
+                    view.prepare(command.clone(), kept.as_deref(), cx)
+                });
+            }
             TestEvent::Debug(launch) => self.debug(launch.clone(), cx),
         }
     }
@@ -496,6 +545,9 @@ impl Workspace {
             Wanted::Build => actions::builder(all).cloned(),
             Wanted::Debug => all.iter().find(|one| one.debug).cloned(),
         };
+        if let Some(own) = pick(&self.assigned) {
+            return vec![(self.root.as_deref().unwrap_or(Path::new("")).into(), own)];
+        }
         if let Some(mine) = pick(&self.runs.1) {
             return vec![(self.runs.0.clone().unwrap_or_default(), mine)];
         }
@@ -509,9 +561,15 @@ impl Workspace {
     }
 
     pub(super) fn start(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         let found = self.choices(wanted);
         match found.as_slice() {
-            [] => self.toast("Nothing here can do that", false, cx),
+            [] if wanted == Wanted::Debug => self.toast("Nothing here can do that", false, cx),
+            [] => self.toast(
+                "Nothing to start here. Open the command palette and use “Change what Run does”",
+                false,
+                cx,
+            ),
             [(_, action)] => self.run_file(action, window, cx),
             _ => {
                 let root = self.root.clone();

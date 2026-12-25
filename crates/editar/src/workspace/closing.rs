@@ -100,6 +100,7 @@ impl Workspace {
     }
 
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.catch_up(cx);
         let busy = self.terminals.read(cx).busy(cx);
         if busy > 0 {
             let text = if busy == 1 {
@@ -128,6 +129,7 @@ impl Workspace {
         if !self
             .editors()
             .iter()
+            .chain(&self.peeks(cx))
             .any(|editor| editor.read(cx).buffer.is_dirty())
         {
             return true;
@@ -145,6 +147,7 @@ impl Workspace {
         let dirty = self
             .editors()
             .into_iter()
+            .chain(self.peeks(cx))
             .filter(|editor| editor.read(cx).buffer.is_dirty())
             .collect();
         self.settle_these(dirty, window, cx, then);
@@ -183,7 +186,10 @@ impl Workspace {
                 }
                 if answer == Ok(0) {
                     for editor in &dirty {
-                        if !editor.read(cx).changed_on_disk() {
+                        if editor.read(cx).results.is_some() {
+                            this.update(cx, |this, cx| this.save_results(editor, cx))
+                                .ok();
+                        } else if !editor.read(cx).changed_on_disk() {
                             editor.update(cx, |editor, cx| editor.write(cx));
                         }
                     }

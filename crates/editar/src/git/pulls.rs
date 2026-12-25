@@ -3,9 +3,10 @@ pub mod checks;
 mod create;
 pub mod view;
 
-use std::{collections::HashMap, io::Write, process::Stdio};
+use std::{collections::HashMap, io::Write, process::Stdio, sync::LazyLock};
 
 use gpui::{FocusHandle, Focusable, ScrollHandle, Subscription, WeakEntity};
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 use ui::{
     EmptyState, ListItem, SectionHeader,
@@ -34,8 +35,9 @@ const LIST: &str = "query($name: String!, $wanted: String!, $mine: String!, $own
   mine: search(query: $mine, type: ISSUE, first: 30) { nodes { ...P } }
   repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 60, orderBy: { field: UPDATED_AT, direction: DESC }) { totalCount nodes { ...P } } }
 }
-fragment P on PullRequest { number title isDraft updatedAt reviewDecision headRefName totalCommentsCount author { login } CHECKS }";
-const CHECKS: &str = "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+fragment P on PullRequest { number title isDraft updatedAt headRefName totalCommentsCount author { login } CHECKS }";
+const CHECKS: &str =
+    "reviewDecision commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 
 pub fn ask(web: &str, query: &str, variables: Value) -> Result<Value, String> {
     if crate::os::on_path("gh").is_none() {
@@ -111,14 +113,216 @@ pub fn text(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().to_string().into()
 }
 
-pub fn prose(value: &Value) -> Vec<Segment> {
+pub fn prose(value: &Value, web: &str) -> Vec<Segment> {
     let source = value.as_str().unwrap_or_default().replace("\r\n", "\n");
     let mut parts = source.split("<!--");
     let mut shown = parts.next().unwrap_or_default().to_string();
     for part in parts {
         shown.push_str(part.split_once("-->").map_or("", |(_, after)| after));
     }
-    markdown::segments(&shown)
+    markdown::chunked(markdown::segments(&plain(&shown, web)))
+}
+
+const EMOJI: &[(&str, &str)] = &[
+    ("+1", "👍"),
+    ("-1", "👎"),
+    ("100", "💯"),
+    ("bug", "🐛"),
+    ("bulb", "💡"),
+    ("clap", "👏"),
+    ("construction", "🚧"),
+    ("eyes", "👀"),
+    ("fire", "🔥"),
+    ("gem", "💎"),
+    ("grin", "😁"),
+    ("heart", "❤️"),
+    ("heavy_check_mark", "✔️"),
+    ("information_source", "ℹ️"),
+    ("joy", "😂"),
+    ("latin_cross", "✝️"),
+    ("laughing", "😆"),
+    ("lock", "🔒"),
+    ("memo", "📝"),
+    ("muscle", "💪"),
+    ("ok_hand", "👌"),
+    ("pray", "🙏"),
+    ("question", "❓"),
+    ("raised_hands", "🙌"),
+    ("robot", "🤖"),
+    ("rocket", "🚀"),
+    ("rotating_light", "🚨"),
+    ("see_no_evil", "🙈"),
+    ("shipit", "🚢"),
+    ("skull", "💀"),
+    ("smile", "😄"),
+    ("smiley", "😃"),
+    ("sob", "😭"),
+    ("sparkles", "✨"),
+    ("star", "⭐"),
+    ("sunglasses", "😎"),
+    ("sweat_smile", "😅"),
+    ("tada", "🎉"),
+    ("thinking", "🤔"),
+    ("warning", "⚠️"),
+    ("wave", "👋"),
+    ("white_check_mark", "✅"),
+    ("wink", "😉"),
+    ("wrench", "🔧"),
+    ("x", "❌"),
+    ("zap", "⚡"),
+];
+
+fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
+    let mut found = tag
+        .match_indices(name)
+        .filter(|(at, _)| tag[..*at].ends_with(char::is_whitespace))
+        .filter_map(|(at, _)| tag[at + name.len()..].strip_prefix('='));
+    let value = found.next().unwrap_or_default();
+    match value.chars().next() {
+        Some(mark @ ('"' | '\'')) => value[1..].split(mark).next().unwrap_or_default(),
+        _ => value
+            .split([' ', '>'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/'),
+    }
+}
+
+fn shortened(url: &str, web: &str) -> Option<String> {
+    let rest = url.strip_prefix(web)?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|ch| ch.is_ascii_digit());
+    if let Some(sha) = rest.strip_prefix("/commit/") {
+        let whole = sha.len() == 40 && sha.bytes().all(|ch| ch.is_ascii_hexdigit());
+        return whole.then(|| format!("[`{}`]({url})", &sha[..7]));
+    }
+    let number = rest
+        .strip_prefix("/pull/")
+        .or(rest.strip_prefix("/issues/"))?;
+    digits(number).then(|| format!("[#{number}]({url})"))
+}
+
+fn plain(source: &str, web: &str) -> String {
+    static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\s{0,3}>\s?)*").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?ix) (?P<img> <img\s[^<>]*> )
+            | \[ !\[ (?P<alt> [^\[\]]* ) \] \( (?P<badge> [^()\s]+ ) [^()]* \) \] \( [^()\s]* \)
+            | (?P<keep> !? \[ [^\[\]]* \] \( [^()]* \) )
+            | (?P<url> https?:// [^\s<>")\]]+ )
+            | <a\s [^<>]*? href=["']? (?P<href> [^"'\s<>]+ ) [^<>]* > (?P<label> [^<>\[\]]+ ) </a>
+            | < (?P<end> /? ) (?P<tag> summary|details|div|span|sup|sub|br|p|hr|blockquote|picture|source|kbd|code|b|strong|i|em|s|del|center|ul|ol|li|h[1-6] ) (?P<rest> (?: \s [^<>]* )? ) /? >
+            | & (?P<entity> nbsp|lt|gt|amp|quot|\#39 ) ;
+            | : (?P<emoji> [a-z0-9_+-]+ ) :
+            | (?P<before> ^ | [^\w`/@.\-\[\]\#&] ) (?: @ (?P<user> [a-z\d] [a-z\d-]{0,38} ) (?P<team> /? ) | \# (?P<issue> \d+ ) \b )
+            | \b (?P<sha> [0-9a-f]{40} ) \b"#,
+        )
+        .unwrap()
+    });
+    let mut fenced = None;
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        let quote = QUOTE.find(line).map_or("", |found| found.as_str());
+        let body = &line[quote.len()..];
+        match fenced {
+            Some(marks) if markdown::closes(body, marks) => fenced = None,
+            None => fenced = markdown::fence(body),
+            _ => {}
+        }
+        if fenced.is_some() {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let new = format!("\n{quote}");
+        let replaced = |found: &Captures| {
+            let whole = found.get(0).map_or("", |one| one.as_str());
+            let part = |name: &str| found.name(name).map(|one| one.as_str());
+            if let Some(tag) = part("img") {
+                let size = format!("{}x{}", attribute(tag, "width"), attribute(tag, "height"));
+                let (label, place) = (attribute(tag, "alt"), attribute(tag, "src"));
+                return format!(
+                    "![{}]({place} \"{size}\")",
+                    label.replace(['[', ']', '`'], "")
+                );
+            }
+            if let (Some(alt), Some(place)) = (part("alt"), part("badge")) {
+                return format!("![{alt}]({place})");
+            }
+            if let Some(url) = part("url") {
+                return shortened(url, web).unwrap_or(url.into());
+            }
+            if let (Some(url), Some(label)) = (part("href"), part("label")) {
+                return format!("[{label}]({url})");
+            }
+            if let Some(entity) = part("entity") {
+                return match entity {
+                    "nbsp" => " ",
+                    "lt" => "\\<",
+                    "gt" => "\\>",
+                    "amp" => "&",
+                    "quot" => "\"",
+                    _ => "'",
+                }
+                .into();
+            }
+            if let Some(name) = part("emoji") {
+                let known = EMOJI.iter().find(|(one, _)| *one == name);
+                return known.map_or(whole, |(_, emoji)| emoji).into();
+            }
+            let before = part("before").unwrap_or_default();
+            if let Some(user) = part("user").filter(|_| part("team") == Some("")) {
+                return format!("{before}[@{user}](https://github.com/{user})");
+            }
+            if let Some(issue) = part("issue").filter(|_| !web.is_empty()) {
+                return format!("{before}[#{issue}]({web}/issues/{issue})");
+            }
+            if let Some(sha) = part("sha").filter(|_| !web.is_empty()) {
+                return format!("[`{}`]({web}/commit/{sha})", &sha[..7]);
+            }
+            let Some(tag) = part("tag") else {
+                return whole.into();
+            };
+            let (tag, closed) = (tag.to_lowercase(), part("end") == Some("/"));
+            match tag.as_str() {
+                "summary" if closed => format!("</summary>{new}"),
+                "summary" => format!("{new}<summary>"),
+                "details" | "blockquote" => {
+                    let open = part("rest").is_some_and(|rest| rest.contains("open"));
+                    let (end, open) = (
+                        if closed { "/" } else { "" },
+                        if open { " open" } else { "" },
+                    );
+                    format!("{new}<{end}{tag}{open}>{new}")
+                }
+                "hr" => format!("{new}{new}---{new}"),
+                "b" | "strong" => "**".into(),
+                "i" | "em" => "*".into(),
+                "s" | "del" => "~~".into(),
+                "kbd" | "code" => "`".into(),
+                "li" if !closed => format!("{new}- "),
+                "br" if body.starts_with('|') => markdown::BREAK.into(),
+                "br" | "p" => new.clone(),
+                _ if closed && tag.starts_with('h') => new.clone(),
+                _ => match tag.strip_prefix('h').and_then(|level| level.parse().ok()) {
+                    Some(level) => format!("{new}{} ", "#".repeat(level)),
+                    None => String::new(),
+                },
+            }
+        };
+        let parts = body.split('`').enumerate().map(|(ix, part)| match ix % 2 {
+            1 => part.into(),
+            _ => TAG.replace_all(part, &replaced),
+        });
+        let body = parts.collect::<Vec<_>>().join("`");
+        for line in format!("{quote}{body}").lines() {
+            out.push_str(line);
+            out.push_str(if line.trim().is_empty() { "\n" } else { "  \n" });
+        }
+        if line.is_empty() {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 pub fn nodes(value: &Value) -> impl Iterator<Item = &Value> {
@@ -339,7 +543,9 @@ impl PullsPanel {
             this.update(cx, |this, cx| {
                 this.loading = false;
                 let more = !whole && loaded.is_ok();
-                this.loaded = Some(loaded.map_err(Into::into));
+                if loaded.is_ok() || !matches!(this.loaded, Some(Ok(_))) {
+                    this.loaded = Some(loaded.map_err(Into::into));
+                }
                 if more {
                     this.refresh(cx);
                 }
@@ -409,9 +615,18 @@ impl PullsPanel {
         cx.notify();
     }
 
+    fn typed(&self, cx: &App) -> Option<u64> {
+        let filter = self.filter.read(cx);
+        let text = filter.text().trim();
+        let number = match text.split_once("/pull/") {
+            Some((_, rest)) => rest.split(['/', '#', '?']).next().unwrap_or(""),
+            None => text.trim_start_matches('#'),
+        };
+        number.parse().ok()
+    }
+
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.filter.read(cx).text().trim().trim_start_matches('#');
-        let typed = typed.parse().ok();
+        let typed = self.typed(cx);
         let shown = self.shown(cx);
         let mut listed = shown
             .iter()
@@ -545,6 +760,9 @@ impl Render for PullsPanel {
             .size_full()
             .key_context("PullsPanel")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.filter.read(cx).focus(window)
+            }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
@@ -586,12 +804,14 @@ impl Render for PullsPanel {
                     .child(div().px_3().pb_1().child(self.filter.clone()))
                     .child(if rows.is_empty() {
                         empty(
-                            if loaded.total == 0 {
+                            if loaded.total == 0 && self.filter.read(cx).text().is_empty() {
                                 "No open pull requests"
                             } else {
                                 "Nothing matches"
                             },
-                            "".into(),
+                            self.typed(cx).map_or("".into(), |number| {
+                                format!("Press Enter to open #{number}").into()
+                            }),
                         )
                     } else {
                         div()
@@ -619,6 +839,36 @@ impl Render for PullsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_read_like_on_github() {
+        let web = "https://github.com/ana/app";
+        let read = |text: &str| {
+            plain(text, web)
+                .replace("  \n", "\n")
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(
+            read(
+                "> <details open>\n> <summary>Why</summary>\n:tada:&nbsp;Vec<T> `<br>`\n```\n<div>\n```"
+            ),
+            "> \n> <details open>\n> \n> \n> <summary>Why</summary>\n> \n🎉 Vec<T> `<br>`\n```\n<div>\n```"
+        );
+        assert_eq!(
+            read(r#"<img width=4 height="3" src=https://a.dev/b.png alt="x" />"#),
+            "![x](https://a.dev/b.png \"4x3\")"
+        );
+        assert_eq!(
+            read("@ana (@bo) a@b.c @types/node #12 [#1](x) `@no` &lt;b&gt;"),
+            "[@ana](https://github.com/ana) ([@bo](https://github.com/bo)) a@b.c @types/node [#12](https://github.com/ana/app/issues/12) [#1](x) `@no` \\<b\\>"
+        );
+        assert_eq!(
+            read("https://github.com/ana/app/pull/7 https://github.com/ana/app/pull/7/files"),
+            "[#7](https://github.com/ana/app/pull/7) https://github.com/ana/app/pull/7/files"
+        );
+        assert_eq!(plain("a\nb\n\nc", ""), "a  \nb  \n\nc  \n");
+    }
 
     #[test]
     fn dates_and_addresses() {

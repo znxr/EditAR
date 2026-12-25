@@ -1669,7 +1669,7 @@ impl Workspace {
                         })
                         .entry("Settings", Some(IconName::Settings), |window, cx| {
                             super::act(window, cx, |this, window, cx| {
-                                this.show_settings(Section::Agent, window, cx)
+                                this.show_page(Section::Agent, 2, window, cx)
                             })
                         })
                 });

@@ -2193,6 +2193,9 @@ impl Render for ApiPanel {
             .size_full()
             .key_context("ApiPanel")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.search.read(cx).focus(window)
+            }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
                 window.focus(&this.focus);
                 this.step(1, cx)

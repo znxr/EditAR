@@ -7,6 +7,8 @@ use ui::{Avatar, prelude::*};
 
 use crate::settings;
 
+const AT_ONCE: usize = 8;
+
 struct Avatars {
     known: HashMap<String, Option<PathBuf>>,
     queue: UnboundedSender<String>,
@@ -15,18 +17,17 @@ struct Avatars {
 impl Global for Avatars {}
 
 pub fn init(cx: &mut App) {
-    let (queue, mut wanted) = unbounded::<String>();
+    let (queue, wanted) = unbounded::<String>();
     cx.set_global(Avatars {
         known: HashMap::new(),
         queue,
     });
+    let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        while let Some(email) = wanted.next().await {
-            let address = email.clone();
-            let found = cx
-                .background_executor()
-                .spawn(async move { fetch(&address) })
-                .await;
+        let mut pictures = wanted
+            .map(|email| executor.spawn(async move { (fetch(&email), email) }))
+            .buffer_unordered(AT_ONCE);
+        while let Some((found, email)) = pictures.next().await {
             let done = cx.update(|cx| {
                 if found.is_some() {
                     cx.global_mut::<Avatars>().known.insert(email, found);

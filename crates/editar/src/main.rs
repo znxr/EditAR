@@ -20,6 +20,7 @@ mod explorer;
 mod fuzzy;
 mod git;
 mod guard;
+mod hunt;
 mod language;
 mod motion;
 mod onboarding;
@@ -291,6 +292,7 @@ fn main() {
         dialog::init(cx);
         vim::view::init(cx);
         avatar::init(cx);
+        viewer::pictures::init(cx);
         cx.intercept_keystrokes(|event, window, cx| {
             let workspace = window.root::<Workspace>().flatten();
             let held = workspace.as_ref().is_some_and(|workspace| {

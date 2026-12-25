@@ -16,6 +16,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag,
     TagEnd,
 };
+use regex::Regex;
 use ui::{EmptyState, prelude::*};
 
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
     settings,
     viewer::figures::{self, Figure},
     viewer::image_view::ImageView,
-    viewer::markdown::{self, Segment},
+    viewer::markdown,
     workspace::act,
 };
 
@@ -263,11 +264,10 @@ fn parse(source: &str) -> (Vec<Block>, HashMap<String, usize>) {
                 TagEnd::CodeBlock => {
                     if let Some((info, text)) = code.take() {
                         let text = text.trim_end_matches('\n').to_string();
-                        let piece = match (fence(&info), markdown::code_segment(&text, &info)) {
+                        let piece = match (fence(&info), markdown::colored(&text, &info)) {
                             ("mermaid", _) => Piece::Diagram(text),
                             ("math" | "katex", _) => Piece::Math(text),
-                            (_, Segment::Code(text, runs)) => Piece::Code(text, runs),
-                            _ => continue,
+                            (_, (text, runs)) => Piece::Code(text, runs),
                         };
                         out.push(Block {
                             piece,
@@ -408,6 +408,10 @@ pub struct MarkdownView {
     list: ListState,
     page: Page,
     picked: Option<(Spot, Spot)>,
+    pattern: Option<Regex>,
+    matches: Vec<(Key, Range<usize>)>,
+    at: Option<usize>,
+    settling: bool,
     dragging: bool,
     over: bool,
     figures: HashMap<(String, u32), Drawn>,
@@ -431,6 +435,10 @@ impl MarkdownView {
             anchors: HashMap::new(),
             page: Page::default(),
             picked: None,
+            pattern: None,
+            matches: Vec::new(),
+            at: None,
+            settling: false,
             dragging: false,
             over: false,
             figures: HashMap::new(),
@@ -455,6 +463,7 @@ impl MarkdownView {
         self.version = Some(editor.buffer.version);
         let (blocks, anchors) = parse(&editor.buffer.rope.to_string());
         (self.blocks, self.anchors, self.picked) = (Rc::new(blocks), anchors, None);
+        self.look_up();
         if self.figures.len() > 400 {
             self.forget(cx);
         }
@@ -575,7 +584,106 @@ impl MarkdownView {
             .filter(|(a, b)| a != b)
     }
 
-    fn picked_text(&self) -> Option<String> {
+    fn look_up(&mut self) {
+        self.matches.clear();
+        let Some(pattern) = &self.pattern else {
+            self.at = None;
+            return;
+        };
+        for (ix, block) in self.blocks.iter().enumerate() {
+            for (cell, text, rich) in block.texts() {
+                let drawn = |range: &Range<usize>| {
+                    rich.is_some_and(|rich| {
+                        rich.math
+                            .iter()
+                            .any(|(math, _)| math.start < range.end && range.start < math.end)
+                    })
+                };
+                self.matches.extend(
+                    pattern
+                        .find_iter(text)
+                        .map(|found| found.range())
+                        .filter(|range| !range.is_empty() && !drawn(range))
+                        .map(|range| ((ix, cell), range)),
+                );
+            }
+        }
+        self.at = self.at.filter(|at| *at < self.matches.len());
+    }
+
+    pub fn find(&mut self, pattern: Option<Regex>, cx: &mut Context<Self>) {
+        self.pattern = pattern;
+        self.look_up();
+        cx.notify();
+    }
+
+    pub fn found(&self) -> (Option<usize>, usize) {
+        (self.at, self.matches.len())
+    }
+
+    pub fn step(&mut self, forward: Option<bool>, cx: &mut Context<Self>) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        let near = self.matches.partition_point(|(key, _)| key.0 < top);
+        self.at = Some(
+            match (forward, self.at) {
+                (Some(true), Some(at)) => at + 1,
+                (Some(false), at) => at.unwrap_or(near) + count - 1,
+                _ => near,
+            } % count,
+        );
+        self.settling = !self.reveal();
+        cx.notify();
+    }
+
+    fn reveal(&self) -> bool {
+        let Some((key, range)) = self.at.and_then(|at| self.matches.get(at)) else {
+            return true;
+        };
+        let view = self.list.viewport_bounds();
+        let Some(place) = self.page.place(*key, range.start) else {
+            self.list.scroll_to(ListOffset {
+                item_ix: key.0,
+                offset_in_item: px(0.),
+            });
+            return false;
+        };
+        if place.y < view.top() + px(60.) || place.y > view.bottom() - px(60.) {
+            self.list
+                .scroll_by(place.y - view.top() - view.size.height * 0.3);
+        }
+        true
+    }
+
+    fn lit(
+        &self,
+        key: Key,
+        marks: Vec<(Range<usize>, HighlightStyle)>,
+        cx: &App,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let color = cx.theme().colors.warning;
+        let first = self.matches.partition_point(|(other, _)| *other < key);
+        let found = self
+            .matches
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take_while(|(_, (other, _))| *other == key)
+            .map(|(ix, (_, range))| {
+                let strength = if self.at == Some(ix) { 0.6 } else { 0.28 };
+                let style = HighlightStyle {
+                    background_color: Some(color.opacity(strength)),
+                    ..Default::default()
+                };
+                (range.clone(), style)
+            });
+        gpui::combine_highlights(marks, found).collect()
+    }
+
+    pub fn picked_text(&self) -> Option<String> {
         let (from, to) = self.range()?;
         let mut out = String::new();
         let mut last: Option<Key> = None;
@@ -841,7 +949,7 @@ impl MarkdownView {
         marks.sort_by_key(|(range, _)| range.start);
         Unit {
             text: rich.text.clone(),
-            marks,
+            marks: self.lit(key, marks, cx),
             figures,
             nowrap: false,
         }
@@ -939,7 +1047,7 @@ impl MarkdownView {
                 let rem = window.rem_size();
                 let body = Unit {
                     text: text.to_string(),
-                    marks,
+                    marks: self.lit((ix, 0), marks, cx),
                     figures: Vec::new(),
                     nowrap: true,
                 }
@@ -1298,8 +1406,14 @@ fn failed(source: &str, error: &str, ix: usize, cx: &App) -> AnyElement {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
+        if std::mem::take(&mut self.settling) {
+            cx.on_next_frame(window, |this, _, cx| {
+                this.reveal();
+                cx.notify();
+            });
+        }
         if self.look != (colors.text, colors.editor) {
             self.look = (colors.text, colors.editor);
             self.forget(cx);

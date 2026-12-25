@@ -52,6 +52,8 @@ struct Transaction {
     time: Instant,
 }
 
+const MANY: usize = 200;
+
 pub struct Buffer {
     pub rope: Rope,
     pub lang: &'static Lang,
@@ -68,6 +70,8 @@ pub struct Buffer {
     pub hints: Vec<Hint>,
     pub tokens: Vec<(Range<usize>, Kind)>,
     pub breaks: Vec<usize>,
+    pub nail: usize,
+    pub fixed: Vec<Range<usize>>,
     marks: Vec<(char, usize)>,
     saved: Option<usize>,
     undo: Vec<Transaction>,
@@ -98,6 +102,8 @@ impl Buffer {
             hints: Vec::new(),
             tokens: Vec::new(),
             breaks: Vec::new(),
+            nail: 0,
+            fixed: Vec::new(),
             marks: Vec::new(),
             saved: Some(0),
             undo: Vec::new(),
@@ -347,6 +353,7 @@ impl Buffer {
                 *at = moved(*at);
             }
         }
+        self.nail = moved(self.nail);
         for (_, at) in &mut self.marks {
             if *at > range.start {
                 *at = moved(*at);
@@ -365,6 +372,12 @@ impl Buffer {
             if token.start >= range.end {
                 *token = moved(token.start)..moved(token.end);
             }
+        }
+        for one in self.fixed.iter_mut().rev() {
+            if range.end > one.start {
+                break;
+            }
+            *one = moved(one.start)..moved(one.end);
         }
         for at in &mut self.tracked {
             let gone = at.is_some_and(|at| range.start <= at && at < range.end);
@@ -412,8 +425,15 @@ impl Buffer {
         edits.retain(|(range, _)| {
             let keep = range.start >= end;
             end = end.max(range.end);
-            keep
+            let next = self.fixed.partition_point(|one| one.end <= range.start);
+            keep && self
+                .fixed
+                .get(next)
+                .is_none_or(|one| one.start >= range.end)
         });
+        if !self.fixed.is_empty() && edits.len() > MANY {
+            self.tokens.clear();
+        }
         if edits.is_empty() {
             return;
         }
@@ -540,6 +560,9 @@ impl Buffer {
         let Some(transaction) = self.undo.pop() else {
             return false;
         };
+        if !self.fixed.is_empty() && transaction.changes.len() > MANY {
+            self.tokens.clear();
+        }
         for change in transaction.changes.iter().rev() {
             self.splice(
                 change.at..change.at + change.inserted.len(),

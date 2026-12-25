@@ -43,6 +43,7 @@ ai_completion|On;When I ask;Off|Complete code with AI while you type, with GitHu
 inlay_hints||Show types and parameter names inside the code.
 code_lens||Show how many places use each function or type next to it, when the language server knows.
 linked_tags||Change the closing tag while you edit the opening one, and the other way around.
+highlight_word||Softly mark the other places on screen where the word at the cursor, or the selected text, appears.
 semantic_colors||Let the language server refine the colors of the code.
 sticky_scroll||Keep the class or method you are in at the top.
 sticky_lines||The most lines that sticky scroll can pin.

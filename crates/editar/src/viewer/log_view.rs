@@ -817,6 +817,9 @@ impl Render for LogView {
             .size_full()
             .key_context("LogView")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.search.read(cx).focus(window)
+            }))
             .bg(colors.editor)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))

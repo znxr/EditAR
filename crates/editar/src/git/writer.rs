@@ -1,7 +1,8 @@
-use std::path::Path;
+use std::{path::Path, sync::OnceLock};
 
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{AsyncApp, Global};
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::{
@@ -107,21 +108,96 @@ pub fn changes(root: &Path, files: &[Entry], staged: bool) -> String {
     out
 }
 
+fn ticket(text: &str) -> Option<&str> {
+    static KEY: OnceLock<Regex> = OnceLock::new();
+    let key = KEY.get_or_init(|| Regex::new(r"(?i)\b[a-z][a-z0-9]{1,9}-\d+\b").expect("valid"));
+    key.find(text).map(|found| found.as_str())
+}
+
+fn habits(root: &Path, all: bool) -> String {
+    let log = |more: &[&str]| {
+        let base = ["log", "-40", "--no-merges", "--format=%s"];
+        git::run(root, &[&base, more].concat()).unwrap_or_default()
+    };
+    let email = git::run(root, &["config", "user.email"]).unwrap_or_default();
+    let author = format!("--author={}", email.trim());
+    let mut past = String::new();
+    if !email.trim().is_empty() {
+        past = log(&["--fixed-strings", &author, "--branches", "--remotes"]);
+    }
+    let whose = if past.lines().count() < 5 {
+        past = log(&[]);
+        "of this repository"
+    } else {
+        "this person wrote in this repository"
+    };
+    let fixes = fixes(root);
+    let branch = git::run(root, &["branch", "--show-current"]).unwrap_or_default();
+    let mut out = String::new();
+    if all && !past.is_empty() {
+        out.push_str(&format!(
+            "These are the last messages {whose}, newest first. Copy their habits: prefix, what goes in parentheses, ticket keys and where they go, capital letters, length and language. Never reuse the ticket of an old message.\n<recent>\n{}</recent>\n",
+            clip(&past, 4000)
+        ));
+    }
+    if all && !branch.trim().is_empty() {
+        out.push_str(&format!("The current branch is “{}”. ", branch.trim()));
+    }
+    let kind = |key: &str| key.split('-').next().unwrap_or_default().to_lowercase();
+    if let Some(key) = ticket(&branch).filter(|_| all) {
+        let same = |text: &str| ticket(text).is_some_and(|other| kind(other) == kind(key));
+        let count = past.lines().filter(|line| same(line)).count();
+        if count * 4 >= past.lines().count().max(1) || fixes.iter().any(|(_, after)| same(after)) {
+            out.push_str(&format!(
+                "They put the ticket in their messages. The ticket of this branch is “{key}”: write it in the same place and form they do. "
+            ));
+        }
+    }
+    if !fixes.is_empty() {
+        out.push_str("They corrected these suggestions before committing. Learn what changed in the form and do it from the start:\n<corrected>\n");
+        for (before, after) in &fixes {
+            out.push_str(&format!("“{before}” became “{after}”\n"));
+        }
+        out.push_str("</corrected>\n");
+    }
+    out
+}
+
+fn fixes(root: &Path) -> Vec<(String, String)> {
+    let all = settings::state()["commit_fixes"][root.to_string_lossy().as_ref()].take();
+    let pair = |one: &Value| Some((one[0].as_str()?.into(), one[1].as_str()?.into()));
+    all.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(pair)
+        .collect()
+}
+
+pub fn learn(root: &Path, before: &str, after: &str) {
+    let (before, after) = (clip(before.trim(), 400), clip(after.trim(), 400));
+    if before.is_empty() || after.is_empty() || before == after {
+        return;
+    }
+    let mut all = fixes(root);
+    all.push((before, after));
+    let last = all.split_off(all.len().saturating_sub(12));
+    settings::update_state(|state| {
+        if !state["commit_fixes"].is_object() {
+            state["commit_fixes"] = json!({});
+        }
+        state["commit_fixes"][root.to_string_lossy().as_ref()] = json!(last);
+    });
+}
+
 fn rules(root: &Path, style: &str, details: bool, language: &str, notes: &str) -> String {
     let mut out = match style {
         "Conventional" => {
             "Use Conventional Commits, like “fix(api): handle empty pages”. ".to_string()
         }
         "Plain" => "Start with a verb in the imperative, without prefixes or emoji. ".into(),
-        _ => {
-            let past =
-                git::run(root, &["log", "-20", "--no-merges", "--format=%s"]).unwrap_or_default();
-            format!(
-                "Match the style of the recent messages of this repository:\n<recent>\n{}</recent>\n",
-                clip(&past, 2500)
-            )
-        }
+        _ => String::new(),
     };
+    out.push_str(&habits(root, style != "Plain"));
     out.push_str("The first line has at most 72 characters. ");
     out.push_str(if details {
         "After an empty line, add two to four short bullets with what changed and why. "
@@ -395,6 +471,40 @@ mod tests {
                 && is_secret("k/server.key")
                 && !is_secret("src/keys.rs")
         );
+    }
+
+    #[test]
+    fn follows_the_habits_of_the_person() {
+        assert_eq!(ticket("feature/ab-1380-login-form"), Some("ab-1380"));
+        assert_eq!(ticket("feature/login"), None);
+        let root = std::env::temp_dir().join(format!("editar-habits-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| git::run(&root, args).unwrap();
+        run(&["init", "--quiet"]);
+        run(&["config", "user.email", "a@b.c"]);
+        run(&["config", "user.name", "a"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        let commit = |text: &str| run(&["commit", "--quiet", "--allow-empty", "-m", text]);
+        for ix in 1..7 {
+            commit(&format!("fix(ab-{ix}): thing {ix}"));
+        }
+        run(&["config", "user.email", "x@y.z"]);
+        commit("Other person");
+        run(&["config", "user.email", "a@b.c"]);
+        run(&["checkout", "--quiet", "-b", "feature/ab-1380-login"]);
+        let told = habits(&root, true);
+        assert!(
+            told.contains("fix(ab-6): thing 6") && !told.contains("Other person"),
+            "{told}"
+        );
+        assert!(
+            told.contains("ticket of this branch is “ab-1380”"),
+            "{told}"
+        );
+        run(&["checkout", "--quiet", "-b", "feature/utf-8-names"]);
+        assert!(!habits(&root, true).contains("ticket of this branch"));
+        assert!(!habits(&root, false).contains("thing"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

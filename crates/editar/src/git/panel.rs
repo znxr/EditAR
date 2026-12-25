@@ -57,6 +57,7 @@ enum After {
 
 struct Planned {
     message: Entity<TextInput>,
+    suggested: String,
     files: Vec<Entry>,
 }
 
@@ -71,6 +72,7 @@ pub struct GitPanel {
     written: Option<(SharedString, String)>,
     plan: Vec<Planned>,
     plan_staged: bool,
+    suggested: String,
     scroll: gpui::UniformListScrollHandle,
     _subscriptions: [Subscription; 3],
 }
@@ -108,6 +110,7 @@ impl GitPanel {
             written: None,
             plan: Vec::new(),
             plan_staged: false,
+            suggested: String::new(),
             scroll: gpui::UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -218,6 +221,7 @@ impl GitPanel {
         if self.amend {
             commit.push("--amend".into());
         }
+        let chosen = message.clone();
         commit.push(if message.is_empty() {
             "--no-edit".into()
         } else {
@@ -245,7 +249,11 @@ impl GitPanel {
             panel
                 .update(cx, |this, cx| {
                     this.amend = false;
-                    this.written = None;
+                    if this.written.take().is_some()
+                        && let Some(root) = &this.git.read(cx).root
+                    {
+                        writer::learn(root, &this.suggested, &chosen);
+                    }
                     this.message.update(cx, |input, cx| input.clear(cx));
                     cx.notify();
                 })
@@ -330,6 +338,7 @@ impl GitPanel {
                     }
                 };
                 if !split {
+                    this.suggested = writer::tidy(&text);
                     this.set_message(&writer::tidy(&text), cx);
                     let count = files.len();
                     this.written = Some((
@@ -354,6 +363,7 @@ impl GitPanel {
                 this.plan = plan
                     .into_iter()
                     .map(|(message, files)| Planned {
+                        suggested: message.clone(),
                         message: cx.new(|cx| {
                             TextInput::new(cx)
                                 .placeholder("Commit message")
@@ -398,9 +408,13 @@ impl GitPanel {
         let (staged, id) = (self.plan_staged, planned.message.entity_id());
         let label = format!("Committed “{}”", message.lines().next().unwrap_or_default());
         let panel = cx.entity().downgrade();
+        let (suggested, chosen) = (planned.suggested.clone(), message.clone());
         let then = Box::new(move |cx: &mut gpui::AsyncApp| {
             panel
                 .update(cx, |this, cx| {
+                    if let Some(root) = &this.git.read(cx).root {
+                        writer::learn(root, &suggested, &chosen);
+                    }
                     this.plan
                         .retain(|planned| planned.message.entity_id() != id);
                     if all {
@@ -432,6 +446,7 @@ impl GitPanel {
         match to {
             Some(to) if to < self.plan.len() => self.plan[to].files.push(file),
             Some(_) => self.plan.push(Planned {
+                suggested: String::new(),
                 message: cx.new(|cx| {
                     TextInput::new(cx)
                         .placeholder("Commit message")

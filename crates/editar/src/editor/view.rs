@@ -103,6 +103,8 @@ struct Map {
     image: Option<(Range<usize>, std::sync::Arc<gpui::RenderImage>)>,
 }
 
+type Drawn = (Rc<Layout>, Hitbox, Option<(AnyElement, Bounds<Pixels>)>);
+
 const MAP_WIDTH: Pixels = px(92.);
 const MAP_LINE: f32 = 3.;
 
@@ -128,6 +130,11 @@ impl Layout {
             .map_or(px(0.), |(_, y)| *y + self.line_height)
     }
 
+    fn under(&self, y: Pixels) -> usize {
+        let row = ((y - self.top) / self.line_height).floor() + self.first as f32;
+        skip(self.gap, &self.hidden, row.max(0.)) as usize
+    }
+
     fn y(&self, line: usize) -> Pixels {
         let pushed = self.gap.filter(|(at, _)| line > *at);
         let row = self.hidden.row(line) + pushed.map_or(0, |(_, rows)| rows);
@@ -148,18 +155,19 @@ impl Layout {
     }
 
     pub fn offset(&self, buffer: &Buffer, position: gpui::Point<Pixels>) -> usize {
-        let row = (((position.y - self.top) / self.line_height).floor() + self.first as f32).max(0.)
-            as usize;
-        let row = self.gap.map_or(row, |(at, rows)| {
-            let at = self.hidden.row(at);
-            row - row.saturating_sub(at).min(rows)
-        });
+        let row = self.under(position.y);
         match row.checked_sub(self.first).and_then(|ix| self.rows.get(ix)) {
             Some(row) => buffer.clip(row.offset(position.x - self.text_x)),
             None if row >= buffer.row_count() => buffer.len(),
             None => buffer.line_start(self.hidden.line(row)),
         }
     }
+}
+
+fn skip(gap: Option<(usize, usize)>, hidden: &Hidden, row: f32) -> f32 {
+    gap.map_or(row, |(line, rows)| {
+        row - (row - hidden.row(line) as f32).clamp(0., rows as f32)
+    })
 }
 
 fn expand(text: &str) -> (String, Option<Vec<usize>>) {
@@ -382,7 +390,7 @@ impl Editor {
             .unwrap_or(font_size * 0.6);
         let hidden = self.buffer.hidden.clone();
         let count = self.buffer.row_count();
-        let digits = self.buffer.line_count().ilog10() as f32 + 1.;
+        let digits = self.most_lines().max(1).ilog10() as f32 + 1.;
         let numbers = settings::text("line_numbers", cx) != "Off";
         let gutter = if numbers {
             (char_width * digits + px(46.)).max(px(64.))
@@ -410,10 +418,25 @@ impl Editor {
                 .as_ref()
                 .and_then(|path| path.file_name())
                 .is_some_and(|name| name.to_string_lossy().starts_with(".env"));
-        let map_width = if settings::flag("minimap", cx) && bounds.size.width > px(520.) {
+        let map_width = if settings::flag("minimap", cx)
+            && self.results.is_none()
+            && bounds.size.width > px(520.)
+        {
             MAP_WIDTH
         } else {
             px(0.)
+        };
+
+        let ghost = self.ghost.as_ref();
+        let ghost = ghost.filter(|_| !self.covered && !secrets && self.peek.is_none());
+        let more = ghost.map_or(0, |ghost| ghost.lines().count() - 1);
+        let ghost = ghost.map(ghost::Ghost::hints).unwrap_or_default();
+        let gap = self
+            .peek_rows(height / line_height)
+            .or_else(|| (more > 0).then(|| (self.buffer.line_of(self.head()), more)));
+        let extra = gap.map_or(0, |(_, rows)| rows);
+        let row_of = |line: usize| {
+            hidden.row(line) + gap.filter(|(at, _)| line > *at).map_or(0, |(_, rows)| rows)
         };
 
         if let Some((target, last)) = self.glide {
@@ -433,7 +456,10 @@ impl Editor {
             self.glide = None;
             let head = self.head();
             let line = self.buffer.line_of(head);
-            let y = line_height * hidden.row(line) as f32;
+            let y = line_height * row_of(line) as f32;
+            let below = gap
+                .filter(|(at, _)| *at == line)
+                .map_or(0, |(_, rows)| rows);
             let margin = (line_height * 2.).min(height / 4.);
             let outside = y < self.scroll.y || y + line_height > self.scroll.y + height;
             if reveal == Reveal::Center && outside {
@@ -443,8 +469,8 @@ impl Editor {
             {
                 self.scroll.y =
                     y - margin.max(line_height * (self.scopes(line).len().min(pins) + 1) as f32);
-            } else if y + line_height + margin > self.scroll.y + height {
-                self.scroll.y = y + line_height + margin - height;
+            } else if y + line_height * (below + 1) as f32 + margin > self.scroll.y + height {
+                self.scroll.y = y + line_height * (below + 1) as f32 + margin - height;
             }
             let start = self.buffer.line_start(line);
             let x = char_width * self.buffer.slice(start..head).len_chars() as f32;
@@ -459,13 +485,14 @@ impl Editor {
         self.scroll.y = self
             .scroll
             .y
-            .min(line_height * (count - 1) as f32)
+            .min(line_height * (count - 1 + extra) as f32)
             .max(px(0.));
         self.scroll.x = self.scroll.x.max(px(0.));
 
-        let first = (((self.scroll.y - TOP_PADDING) / line_height)
+        let first = ((self.scroll.y - TOP_PADDING) / line_height)
             .floor()
-            .max(0.)) as usize;
+            .max(0.);
+        let first = skip(gap, &hidden, first) as usize;
         let last = (first + (height / line_height).ceil() as usize + 2).min(count);
         let top = bounds.top() + TOP_PADDING + line_height * first as f32 - self.scroll.y;
         let spans: Vec<Range<usize>> = (first..last)
@@ -487,10 +514,6 @@ impl Editor {
         self.load_lenses(seen.clone(), cx);
         self.enrich(seen, cx);
         let hinting = settings::flag("inlay_hints", cx) && !secrets;
-        let ghost = self.ghost.as_ref().filter(|_| !self.covered && !secrets);
-        let more = ghost.map_or(0, |ghost| ghost.lines().count() - 1);
-        let gap = (more > 0).then(|| (self.buffer.line_of(self.head()), more));
-        let ghost = ghost.map(ghost::Ghost::hints).unwrap_or_default();
         let mut rows: Vec<Row> = Vec::with_capacity(spans.len());
         for (ix, span) in spans.into_iter().enumerate() {
             let text = self.buffer.slice(span.clone()).to_string();
@@ -554,6 +577,7 @@ impl Editor {
         let mut sticky: Vec<(Row, Pixels)> = Vec::new();
         for level in 0..pins {
             let row = (self.scroll.y - TOP_PADDING) / line_height + level as f32;
+            let row = skip(gap, &hidden, row);
             let scope = [row.ceil(), row.floor()].into_iter().find_map(|row| {
                 let scopes = (row >= 1. && (row as usize) < count)
                     .then(|| self.scopes(hidden.line(row as usize)))?;
@@ -565,7 +589,7 @@ impl Editor {
             let Some(scope) = scope else {
                 break;
             };
-            let end = TOP_PADDING + line_height * hidden.row(scope.end) as f32 - self.scroll.y;
+            let end = TOP_PADDING + line_height * row_of(scope.end) as f32 - self.scroll.y;
             let start = self.buffer.line_start(scope.header);
             let span = start
                 ..self
@@ -598,7 +622,7 @@ impl Editor {
             .x
             .min((widest + char_width * 8. - room).max(px(0.)));
 
-        let total = line_height * (count - 1) as f32 + height;
+        let total = line_height * (count - 1 + extra) as f32 + height;
         let thumb = (count > 1 && total > height).then(|| {
             let length = (height * (height / total)).max(px(28.));
             let ratio = (height - length) / (total - height);
@@ -768,6 +792,22 @@ impl Editor {
                 bounds: text_bounds,
             }),
             |window| {
+                for row in &layout.rows {
+                    if self.is_heading(row.line) && row.shaped.width > layout.char_width * 2. {
+                        let origin = point(text_left, layout.y(row.line));
+                        let area = Bounds::new(origin, size(text_bounds.size.width, height));
+                        window.paint_quad(fill(area, colors.element));
+                    }
+                }
+                for hunk in self.hunks.iter().filter(|_| self.readonly) {
+                    let (top, end) = (layout.y(hunk.lines.start), layout.y(hunk.lines.end));
+                    let area = Bounds::new(
+                        point(text_left, top),
+                        size(text_bounds.size.width, end - top),
+                    );
+                    let color = hunk_color(hunk.kind).hsla(cx).opacity(0.13);
+                    window.paint_quad(fill(area, color));
+                }
                 if carets && focused && settings::flag("active_line", cx) {
                     for line in &active {
                         let origin = point(text_left, layout.y(*line));
@@ -836,6 +876,13 @@ impl Editor {
                             colors.border.opacity(0.7),
                         ));
                     }
+                }
+                for range in self
+                    .twins(&layout.rows)
+                    .iter()
+                    .filter(|_| carets && focused && settings::flag("highlight_word", cx))
+                {
+                    band(range, colors.text.opacity(0.12), window);
                 }
                 for matches in self
                     .find
@@ -1090,11 +1137,14 @@ impl Editor {
                 } else {
                     colors.editor_line_number
                 };
-                if numbers != "Off" {
-                    let shown = if numbers == "Relative" && !current {
+                if numbers != "Off"
+                    && let Some(own) = self.number_of(row.line)
+                {
+                    let relative = numbers == "Relative" && self.results.is_none();
+                    let shown = if relative && !current {
                         row.line.abs_diff(active[0])
                     } else {
-                        row.line + 1
+                        own
                     };
                     let number = shape(shown.to_string(), color, window);
                     let x = text_left - px(28.) - number.width;
@@ -1489,6 +1539,9 @@ impl Editor {
             return;
         }
         let line = self.buffer.line_of(at);
+        if event.click_count == 2 && self.is_heading(line) {
+            return self.locate(false, at, cx);
+        }
         if layout.on_breaks(event.position)
             && !self.debug.breaks.iter().any(|one| one.line == line)
             && self.proof.tests.iter().any(|(at, _)| *at == line)
@@ -1632,8 +1685,8 @@ impl Editor {
                 }
             }
             None if hovered => {
-                let row = (event.position.y - layout.top) / layout.line_height;
-                let inside = layout.rows.get(row.max(0.) as usize).is_some_and(|row| {
+                let row = layout.under(event.position.y).saturating_sub(layout.first);
+                let inside = layout.rows.get(row).is_some_and(|row| {
                     let x = event.position.x - layout.text_x;
                     x >= px(0.)
                         && x <= row.shaped.width
@@ -1684,9 +1737,29 @@ impl Editor {
         canvas(
             move |bounds, window, cx| {
                 let layout = editor.update(cx, |this, cx| this.prepare(bounds, window, cx));
-                (layout, window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                let peek = layout.gap.and_then(|(line, rows)| {
+                    let origin = point(bounds.left(), layout.y(line) + layout.line_height);
+                    let size = size(
+                        bounds.size.width - SCROLLBAR - layout.map_width(),
+                        layout.line_height * rows as f32,
+                    );
+                    let area = Bounds::new(origin, size).intersect(&bounds);
+                    let mut peek = editor
+                        .update(cx, |this, cx| this.render_peek(size.width, size.height, cx))?;
+                    let top = bounds.top() + layout.pinned();
+                    let mask = Bounds::from_corners(
+                        point(area.left(), area.top().max(top)),
+                        area.bottom_right(),
+                    );
+                    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                        peek.prepaint_as_root(origin, size.into(), window, cx)
+                    });
+                    Some((peek, mask))
+                });
+                (layout, hitbox, peek)
             },
-            move |bounds, (layout, hitbox): (Rc<Layout>, Hitbox), window, cx| {
+            move |bounds, (layout, hitbox, peek): Drawn, window, cx| {
                 let (blame, spots) = window
                     .with_content_mask(Some(ContentMask { bounds }), |window| {
                         painted.update(cx, |this, cx| this.paint(&layout, window, cx))
@@ -1706,6 +1779,11 @@ impl Editor {
                         cx.notify();
                     }
                 });
+                if let Some((mut peek, bounds)) = peek {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        peek.paint(window, cx)
+                    });
+                }
                 let position = window.mouse_position();
                 let text = position.x > bounds.left() + layout.gutter
                     && position.x < bounds.right() - SCROLLBAR - layout.map_width()
@@ -1861,6 +1939,44 @@ impl Editor {
             .collect()
     }
 
+    fn twins(&self, rows: &[Row]) -> Vec<Range<usize>> {
+        let [one] = self.buffer.selections.as_slice() else {
+            return Vec::new();
+        };
+        let word = one.is_empty();
+        let range = if word {
+            self.buffer.word_at(one.head)
+        } else {
+            one.range()
+        };
+        if self.find.is_some() || range.is_empty() || range.len() > 200 {
+            return Vec::new();
+        }
+        let text = self.buffer.slice(range).to_string();
+        if text.trim().is_empty() || text.contains('\n') {
+            return Vec::new();
+        }
+        let joined = |c: Option<char>| word && c.is_some_and(super::buffer::is_word);
+        let mut found = Vec::new();
+        for row in rows {
+            let line = self
+                .buffer
+                .slice(row.start..row.start + row.len)
+                .to_string();
+            found.extend(
+                line.match_indices(&text)
+                    .map(|(at, _)| at..at + text.len())
+                    .filter(|at| {
+                        !joined(line[..at.start].chars().next_back())
+                            && !joined(line[at.end..].chars().next())
+                    })
+                    .map(|at| row.start + at.start..row.start + at.end),
+            );
+        }
+        found.truncate(if found.len() > 1 { usize::MAX } else { 0 });
+        found
+    }
+
     fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let current = self
@@ -1868,11 +1984,16 @@ impl Editor {
             .selections
             .last()
             .map(|selection| selection.range());
-        let position = find
-            .matches
-            .iter()
-            .position(|range| Some(range) == current.as_ref());
-        let status = match (find.invalid, position, find.matches.len()) {
+        let (position, count) = match self.preview() {
+            Some(view) => view.read(cx).found(),
+            None => (
+                find.matches
+                    .iter()
+                    .position(|range| Some(range) == current.as_ref()),
+                find.matches.len(),
+            ),
+        };
+        let status = match (find.invalid, position, count) {
             (true, ..) => "Invalid regex".to_string(),
             (_, _, 0) => "No results".into(),
             (_, Some(ix), count) => format!("{} of {count}", ix + 1),
@@ -1927,7 +2048,7 @@ impl Editor {
                             div().w(rems_from_px(76.)).px_1().child(
                                 Label::new(status)
                                     .size(LabelSize::XSmall)
-                                    .color(if find.matches.is_empty() {
+                                    .color(if count == 0 {
                                         Color::Danger
                                     } else {
                                         Color::Muted
@@ -1956,9 +2077,7 @@ impl Editor {
                                 .size(ButtonSize::Compact)
                                 .tooltip_with_key("Close", "Esc")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.find = None;
-                                    window.focus(&this.focus);
-                                    cx.notify();
+                                    this.close_find(window, cx);
                                 })),
                         ),
                 )
@@ -2311,7 +2430,27 @@ impl Render for Editor {
             .filter(|_| self.show_form)
             .map(|form| form.view.clone())
         {
-            return div().size_full().child(form);
+            return div()
+                .relative()
+                .size_full()
+                .key_context("EditorPane")
+                .on_action(
+                    cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &Replace, window, cx| this.open_find(true, window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_match(Some(true), cx)))
+                .on_action(
+                    cx.listener(|this, _: &FindPrevious, _, cx| this.step_match(Some(false), cx)),
+                )
+                .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    if !this.close_find(window, cx) {
+                        cx.propagate()
+                    }
+                }))
+                .child(form)
+                .children(self.preview().and(self.render_find(cx)));
         }
         let colors = cx.theme().colors;
         let code = div()
@@ -2401,6 +2540,11 @@ impl Render for Editor {
                             "Go to definition",
                             Some(IconName::ArrowUpRight),
                             Box::new(GoToDefinition),
+                        );
+                        menu = menu.action(
+                            "Peek definition",
+                            Some(IconName::Eye),
+                            Box::new(PeekDefinition),
                         );
                     }
                     if references {
@@ -2553,8 +2697,8 @@ impl Render for Editor {
             ScrollLineDown => |this, _w, cx| this.scroll_lines(1., cx),
             ShowCallers => |this, _w, cx| this.show_calls(true, cx),
             ShowCalls => |this, _w, cx| this.show_calls(false, cx),
-            GoToImplementation => |this, _w, cx| this.locate_kind("implementation", this.head(), cx),
-            GoToTypeDefinition => |this, _w, cx| this.locate_kind("type definition", this.head(), cx),
+            GoToImplementation => |this, _w, cx| this.locate_kind("implementation", this.head(), false, cx),
+            GoToTypeDefinition => |this, _w, cx| this.locate_kind("type definition", this.head(), false, cx),
             Newline => |this, _w, cx| this.newline(cx),
             NewlineBelow => |this, _w, cx| this.newline_beside(false, cx),
             NewlineAbove => |this, _w, cx| this.newline_beside(true, cx),
@@ -2580,6 +2724,8 @@ impl Render for Editor {
             Hover => |this, _w, cx| this.hover(this.head(), Default::default(), cx),
             SignatureHelp => |this, _w, cx| this.signature(cx),
             GoToDefinition => |this, _w, cx| this.locate(false, this.head(), cx),
+            PeekDefinition => |this, window, cx| this.peek("definition", window, cx),
+            PeekReferences => |this, window, cx| this.peek("references", window, cx),
             FindReferences => |this, _w, cx| this.locate(true, this.head(), cx),
             Rename => |this, _w, cx| this.start_rename(cx),
             CodeActions => |this, _w, cx| this.code_actions(cx),

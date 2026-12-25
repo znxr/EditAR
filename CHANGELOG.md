@@ -4,6 +4,33 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.4] - Unreleased
+
+### New
+
+- **Change many files at once.** Search for something and edit every result in a single tab.
+- **Smarter replace.** Change every call to a function in your project, whatever is inside it, and check the result before saving.
+- **See a function without leaving your file.** Alt+F12 opens it right there, and you can edit it too.
+- **When did it break?** EditAR tries your older commits and finds the one that broke a test. Your files are not touched.
+- **The film of a file.** Drag a timeline to watch a file change over time, and bring back anything you lost.
+- **Huge pull requests, no waiting.** Even the ones with thousands of commits or files.
+- **Pull request comments look like on GitHub**, with images, quotes and mentions.
+- **Your own Run button.** Choose which command it runs in each project.
+- **Commit messages that sound like you.** The agent learns from the ones you already wrote.
+- **Search inside the Markdown preview.**
+- **The word under your cursor is softly marked** everywhere else it appears.
+- **Coming from Zed?** EditAR now uses the language server options of your project.
+
+### Better
+
+- Agent settings are easier to find your way around.
+- If something is missing to find a definition, EditAR tells you what to install.
+
+### Fixed
+
+- EditAR stays fast with hundreds of open tabs.
+- Settings files with comments open correctly and no longer show false errors.
+
 ## [0.1.3] - 2026-12-24
 
 ### Added

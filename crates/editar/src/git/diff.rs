@@ -59,7 +59,7 @@ impl Side {
 
 pub(super) struct Line {
     pub text: SharedString,
-    pub runs: Vec<(Range<usize>, Kind)>,
+    pub runs: Box<[(u32, Kind)]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -107,6 +107,8 @@ fn patch(path: &str, loaded: &Loaded, old: Range<usize>, new: Range<usize>) -> S
     out
 }
 
+type Shown = std::rc::Rc<(Vec<Row>, usize, usize)>;
+
 pub struct DiffView {
     pub title: SharedString,
     pub path: PathBuf,
@@ -115,6 +117,7 @@ pub struct DiffView {
     pub right: Side,
     git: Entity<Git>,
     loaded: Result<Loaded, SharedString>,
+    shown: Option<Shown>,
     split: bool,
     inline: bool,
     offset: Pixels,
@@ -151,9 +154,10 @@ pub(super) fn lines(text: &str, lang: &'static Lang) -> Vec<Line> {
             let start = at;
             at += line.len();
             let line = line.trim_end_matches('\n');
-            let runs = kinds
-                .as_ref()
-                .map(|kinds| runs(&kinds[start..start + line.len()]));
+            let runs = kinds.as_ref().map(|kinds| {
+                let runs = runs(&kinds[start..start + line.len()]).into_iter();
+                runs.map(|(range, kind)| (range.end as u32, kind)).collect()
+            });
             Line {
                 text: line.to_string().into(),
                 runs: runs.unwrap_or_default(),
@@ -220,6 +224,7 @@ impl DiffView {
             right,
             git: git.clone(),
             loaded: Err("Loading…".into()),
+            shown: None,
             split: true,
             inline: false,
             offset: px(0.),
@@ -280,10 +285,10 @@ impl DiffView {
     }
 
     fn move_line(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Ok(loaded) = &self.loaded else {
+        let Some(shown) = self.shown() else {
             return;
         };
-        let last = self.shown(loaded).len().saturating_sub(1);
+        let last = shown.0.len().saturating_sub(1);
         if let Some(review) = &mut self.review {
             review.at = review.at.saturating_add_signed(by).min(last);
             self.scroll
@@ -293,14 +298,14 @@ impl DiffView {
     }
 
     fn comment(&mut self, left: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Ok(loaded), Some(review)) = (&self.loaded, &self.review) else {
+        let (Some(shown), Some(review)) = (self.shown(), &self.review) else {
             return;
         };
-        let rows = self.shown(loaded);
+        let rows = &shown.0;
         let sides = left.map_or(vec![false, true], |left| vec![left]);
         let Some((left, line)) = sides
             .into_iter()
-            .find_map(|left| Some((left, Self::spot(&rows, review.at, left)?)))
+            .find_map(|left| Some((left, Self::spot(rows, review.at, left)?)))
         else {
             return;
         };
@@ -430,6 +435,7 @@ impl DiffView {
                 });
                 if !expanded {
                     this.loaded = loaded.map_err(Into::into);
+                    this.shown = None;
                 }
                 if let (Ok(loaded), Some(review)) = (&this.loaded, &mut this.review) {
                     let mut rows = loaded.rows.iter();
@@ -448,10 +454,10 @@ impl DiffView {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Ok(loaded) = &self.loaded else {
+        let Some(all) = self.shown() else {
             return;
         };
-        let shown = self.shown(loaded);
+        let shown = &all.0;
         let changed = |ix: usize| {
             shown
                 .get(ix)
@@ -557,7 +563,18 @@ impl DiffView {
         })
     }
 
-    fn shown(&self, loaded: &Loaded) -> Vec<Row> {
+    fn shown(&mut self) -> Option<Shown> {
+        if self.shown.is_none() {
+            let rows = self.lay_out(self.loaded.as_ref().ok()?);
+            let count = |pick: fn(&Row) -> bool| rows.iter().filter(|row| pick(row)).count();
+            let added = count(|row| matches!(row, Row::Pair(_, Some(_))));
+            let removed = count(|row| matches!(row, Row::Pair(Some(_), _)));
+            self.shown = Some((rows, added, removed).into());
+        }
+        self.shown.clone()
+    }
+
+    fn lay_out(&self, loaded: &Loaded) -> Vec<Row> {
         if self.split {
             return loaded.rows.clone();
         }
@@ -595,6 +612,7 @@ impl DiffView {
             loaded
                 .rows
                 .splice(at..=at, (0..count).map(|ix| Row::Same(old + ix, new + ix)));
+            self.shown = None;
             cx.notify();
         }
     }
@@ -862,9 +880,8 @@ impl Render for DiffView {
             window.request_animation_frame();
         }
         let scrollbar = self
-            .loaded
-            .as_ref()
-            .is_ok_and(|loaded| loaded.rows.iter().any(|row| matches!(row, Row::Pair(..))))
+            .shown()
+            .is_some_and(|shown| shown.1 + shown.2 > 0)
             .then(|| self.render_scrollbar(view, content, cx))
             .flatten();
         let colors = cx.theme().colors;
@@ -873,14 +890,9 @@ impl Render for DiffView {
             .review
             .as_ref()
             .map(|review| review.pull.read(cx).is_viewed(&review.path));
-        let rows = self.loaded.as_ref().map(|loaded| self.shown(loaded));
-        let (added, removed) = rows.as_ref().map_or((0, 0), |rows| {
-            let count = |pick: fn(&Row) -> bool| rows.iter().filter(|row| pick(row)).count();
-            (
-                count(|row| matches!(row, Row::Pair(_, Some(_)))),
-                count(|row| matches!(row, Row::Pair(Some(_), _))),
-            )
-        });
+        let shown = self.shown();
+        let (added, removed) = shown.as_ref().map_or((0, 0), |shown| (shown.1, shown.2));
+        let rows = self.loaded.as_ref().map(|_| shown);
         let name = crate::os::slashed(path.strip_prefix(&self.root).unwrap_or(&path));
         v_flex()
             .size_full()
@@ -970,6 +982,7 @@ impl Render for DiffView {
                             .tooltip("Side by side")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.split = !this.split;
+                                this.shown = None;
                                 cx.notify();
                             })),
                     )
@@ -990,16 +1003,13 @@ impl Render for DiffView {
                 Err(message) => {
                     EmptyState::new(IconName::GitCompare, message.clone(), "").into_any_element()
                 }
-                Ok(rows) if added + removed == 0 => {
-                    let _ = rows;
-                    EmptyState::new(
-                        IconName::CheckCircle,
-                        "No changes",
-                        "Both versions are the same.",
-                    )
-                    .into_any_element()
-                }
-                Ok(rows) => div()
+                Ok(_) if added + removed == 0 => EmptyState::new(
+                    IconName::CheckCircle,
+                    "No changes",
+                    "Both versions are the same.",
+                )
+                .into_any_element(),
+                Ok(shown) => div()
                     .id("diff-body")
                     .flex_1()
                     .min_h_0()
@@ -1023,9 +1033,11 @@ impl Render for DiffView {
                     .child(
                         uniform_list(
                             "diff-rows",
-                            rows.len(),
+                            shown.as_ref().map_or(0, |shown| shown.0.len()),
                             cx.processor(move |this, range: Range<usize>, _, cx| {
-                                this.render_rows(&rows, range, cx)
+                                shown.as_ref().map_or(Vec::new(), |shown| {
+                                    this.render_rows(&shown.0, range, cx)
+                                })
                             }),
                         )
                         .track_scroll(self.scroll.clone())

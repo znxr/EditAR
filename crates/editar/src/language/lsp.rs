@@ -949,7 +949,7 @@ impl Lsp {
                             return false;
                         };
                         if reply["items"].is_array() {
-                            let found = found(&name, &reply["items"]);
+                            let found = found(&name, &own, &reply["items"]);
                             let all = this.diagnostics.entry(own.clone()).or_default();
                             all.insert(pulled(&name), found);
                             cx.emit(LspEvent::Diagnostics);
@@ -1350,7 +1350,7 @@ impl Lsp {
                     let Some(path) = params["uri"].as_str().and_then(from_uri) else {
                         return;
                     };
-                    let items = found(name, &params["diagnostics"]);
+                    let items = found(name, &path, &params["diagnostics"]);
                     self.diagnostics.entry(path).or_default().insert(name.clone(), items);
                     cx.emit(LspEvent::Diagnostics);
                     cx.notify();
@@ -1438,9 +1438,11 @@ fn forget(servers: &mut HashMap<SharedString, Vec<Diagnostic>>, name: &str) {
     servers.remove(&pulled(name));
 }
 
-fn found(server: &str, items: &Value) -> Vec<Diagnostic> {
+fn found(server: &str, path: &Path, items: &Value) -> Vec<Diagnostic> {
     let items = items.as_array().into_iter().flatten();
+    let loose = server == "JSON" && takes_comments(path);
     items
+        .filter(|item| !loose || item["code"] != 519)
         .map(|item| Diagnostic {
             range: item["range"].clone(),
             severity: item["severity"].as_u64().unwrap_or(1),
@@ -1485,10 +1487,23 @@ pub fn request(
         .collect()
 }
 
+fn takes_comments(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+    name.ends_with(".jsonc")
+        || name.starts_with(".eslintrc")
+        || (name.ends_with(".json")
+            && (name.starts_with("tsconfig") || name.starts_with("jsconfig")))
+        || name == "devcontainer.json"
+        || folder == ".vscode"
+        || folder == ".zed"
+        || path == settings::settings_path()
+}
+
 fn open_params(server: &str, path: &Path, document: &Document) -> Value {
     json!({ "textDocument": {
         "uri": uri(path),
-        "languageId": language_id(server, document.lang),
+        "languageId": if document.lang.id == "json" && takes_comments(path) { "jsonc" } else { language_id(server, document.lang) },
         "version": document.version,
         "text": document.rope.to_string(),
     }})
@@ -1631,6 +1646,14 @@ fn initialize_params(server: &str, root: &Path, cx: &App) -> Value {
             "experimental": { "commands": { "commands": ["rust-analyzer.showReferences", "rust-analyzer.runSingle"] } },
         },
     });
+    let zed = std::fs::read_to_string(root.join(".zed/settings.json"))
+        .ok()
+        .and_then(|text| settings::parse(&text).ok())
+        .map(|all| all["lsp"][registry_name(server)]["initialization_options"].clone())
+        .filter(Value::is_object);
+    if let Some(zed) = zed {
+        settings::merge(&mut params["initializationOptions"], &zed);
+    }
     let own = &settings::of(root, "server_settings", cx)[registry_name(server)];
     if !own.is_null() {
         settings::merge(&mut params["initializationOptions"], own);

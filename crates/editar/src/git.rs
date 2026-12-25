@@ -3,6 +3,7 @@ pub mod compare;
 pub mod config;
 pub mod conflicts;
 pub mod diff;
+pub mod film;
 pub mod graph;
 pub mod panel;
 pub mod pulls;

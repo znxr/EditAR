@@ -1,4 +1,9 @@
 use super::*;
+use crate::editor::excerpts;
+
+const FEW: usize = 40;
+const BESIDE: Pixels = px(300.);
+const USUAL: Pixels = px(160.);
 
 impl Workspace {
     pub(super) fn add_editor(
@@ -47,15 +52,35 @@ impl Workspace {
             Item::Diff(view) => Some(view.read(cx).path.clone()),
             item => item.path(cx),
         };
-        let follow = settings::flag("explorer_reveal", cx);
         self.explorer
-            .update(cx, |explorer, cx| explorer.follow(shown, follow, cx));
+            .update(cx, |explorer, cx| explorer.follow(shown, false, cx));
         if let Item::Editor(editor) = &item {
             editor.update(cx, |editor, cx| editor.blink(cx));
         }
-        self.remember(cx);
-        self.find_runs(cx);
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            this.update(cx, |this, cx| this.catch_up(cx)).ok();
+        }));
         cx.notify();
+    }
+
+    pub(super) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if self.settling.take().is_some() {
+            if settings::flag("explorer_reveal", cx) {
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.show_open(cx));
+            }
+            self.remember(cx);
+            self.find_runs(cx);
+            cx.notify();
+        }
+    }
+
+    fn tab_width(&self, item: &Item) -> Pixels {
+        let widths = self.tab_widths.borrow();
+        widths.get(&item.id()).copied().unwrap_or(USUAL)
     }
 
     pub(super) fn save_on_leave(&mut self, cx: &mut Context<Self>) {
@@ -71,16 +96,18 @@ impl Workspace {
             return;
         };
         let (view, offset) = (self.tabs.bounds(), self.tabs.offset());
-        let Some(tab) = self.tabs.bounds_for_item(self.active) else {
+        let Some(item) = self.items.get(self.active) else {
             return;
         };
-        let peek = px(48.).min((view.size.width - tab.size.width).max(px(0.)) / 2.);
+        let width = self.tab_width(item);
+        let before = self.items[..self.active].iter();
+        let peek = px(48.).min((view.size.width - width).max(px(0.)) / 2.);
         let most = self.tabs.max_offset().width;
-        let start = tab.left() - view.left();
+        let start = before.fold(px(0.), |sum, item| sum + self.tab_width(item));
         let target = if start + offset.x < peek {
             (peek - start).clamp(-most, px(0.))
-        } else if start + tab.size.width + offset.x > view.size.width - peek {
-            (view.size.width - peek - start - tab.size.width).clamp(-most, px(0.))
+        } else if start + width + offset.x > view.size.width - peek {
+            (view.size.width - peek - start - width).clamp(-most, px(0.))
         } else {
             offset.x
         };
@@ -130,6 +157,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let peek = editor.read(cx).peek.as_ref().map(|peek| peek.view.clone());
+        let peek = peek.filter(|view| view.focus_handle(cx).contains_focused(window, cx));
+        if let Some(results) = peek
+            .as_ref()
+            .or(Some(editor).filter(|editor| editor.read(cx).results.is_some()))
+        {
+            return self.save_results(results, cx);
+        }
         if editor.read(cx).path.is_none() {
             self.save_as(editor.clone(), window, cx);
             return;
@@ -155,12 +190,195 @@ impl Workspace {
         .detach();
     }
 
+    pub(super) fn save_results(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let (mut saved, mut kept, mut failed) = (Vec::new(), 0, Vec::new());
+        for (path, parts) in editor.read(cx).changed_results() {
+            let open = self.editor_for(&path, cx);
+            let stale = open
+                .as_ref()
+                .is_some_and(|open| open.read(cx).changed_on_disk());
+            let text = match &open {
+                Some(open) => Some(open.read(cx).buffer.rope.to_string()),
+                None => std::fs::read_to_string(&path).ok(),
+            };
+            let new = text
+                .as_ref()
+                .filter(|_| !stale)
+                .and_then(|text| excerpts::put(text, &parts));
+            let done = match (new, open) {
+                (Some(new), Some(open)) => {
+                    let dirty = open.read(cx).buffer.is_dirty();
+                    kept += dirty as usize;
+                    open.update(cx, |open, cx| {
+                        open.buffer.replace_all(&new);
+                        open.edited(cx);
+                        if !dirty {
+                            open.write(cx);
+                        }
+                        dirty || !open.buffer.is_dirty()
+                    })
+                }
+                (Some(new), None) => {
+                    let done = std::fs::write(&path, &new).is_ok();
+                    if done {
+                        history::keep(&path, text, new, cx);
+                    }
+                    done
+                }
+                _ => false,
+            };
+            if done {
+                saved.push(path);
+            } else {
+                failed.push(
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        editor.update(cx, |editor, cx| {
+            editor.results_saved(&saved);
+            if failed.is_empty() {
+                editor.buffer.mark_saved();
+            }
+            cx.notify();
+        });
+        self.git.update(cx, |git, cx| git.refresh(cx));
+        let count = |count: usize| match count {
+            1 => "1 file".to_string(),
+            _ => format!("{count} files"),
+        };
+        if !failed.is_empty() {
+            failed.truncate(4);
+            let names = failed.join(", ");
+            let text =
+                format!("Not saved, they changed since the search or can't be written: {names}");
+            self.toast(text, true, cx);
+        } else if kept > 0 {
+            let text = format!(
+                "{} had other unsaved changes, save them in their own tab",
+                count(kept)
+            );
+            self.toast(text, false, cx);
+        } else if !saved.is_empty() {
+            self.toast(format!("Saved in {}", count(saved.len())), false, cx);
+        }
+    }
+
+    pub(super) fn edit_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((title, mut files, pattern)) = self.search.read(cx).wanted(cx) else {
+            return self.show_panel(Panel::Search, window, cx);
+        };
+        for file in &mut files {
+            file.text = self.text_of(&file.path, cx);
+        }
+        let (git, with) = (self.git.clone(), self.search.read(cx).change(cx));
+        let finder = pattern.clone();
+        let work = cx.background_spawn(async move {
+            excerpts::gather(files, excerpts::AROUND, |path, text| {
+                finder.find(path, text)
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let page = work.await;
+            this.update_in(cx, |this, window, cx| {
+                let count = page.found.len();
+                if count == 0 {
+                    return this.toast("Nothing found", false, cx);
+                }
+                let editor = cx.new(|cx| Editor::for_results(title, page, git, cx));
+                this.add_editor(editor.clone(), window, cx);
+                if let Some(with) = with {
+                    let changed = editor.update(cx, |editor, cx| {
+                        editor.change_results(|path, old| pattern.change(path, old, &with), cx)
+                    });
+                    let text = format!(
+                        "{changed} places changed here: look at them and save to write every file"
+                    );
+                    return this.toast(text, false, cx);
+                }
+                let most = if count == excerpts::MOST { "first " } else { "" };
+                let text = format!(
+                    "{most}{count} matches selected: type to change them together, save to write every file"
+                );
+                this.toast(text, false, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn show_peek(
+        &mut self,
+        host: &Entity<Editor>,
+        (title, at): (String, usize),
+        found: &[Value],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut places: Vec<(PathBuf, Vec<Value>)> = Vec::new();
+        for (path, range) in found.iter().filter_map(editor::location) {
+            match places.iter_mut().find(|(other, _)| *other == path) {
+                Some((_, ranges)) => ranges.push(range),
+                None => places.push((path, vec![range])),
+            }
+        }
+        let files = places.iter().map(|(path, _)| excerpts::Wanted {
+            path: path.clone(),
+            label: self.shown(path),
+            text: self.text_of(path, cx),
+        });
+        let files: Vec<_> = files.collect();
+        let first = files
+            .first()
+            .map_or(String::new(), |file| file.label.clone());
+        let around = if found.len() == 1 { 2000 } else { 4 };
+        let work = cx.background_spawn(async move {
+            excerpts::gather(files, around, |path, text| {
+                let mut buffer = editor::buffer::Buffer::new("", Lang::for_path("".as_ref()));
+                buffer.rope = text.into();
+                let ranges = places.iter().filter(|(other, _)| other == path);
+                let ranges = ranges.flat_map(|(_, ranges)| ranges);
+                let mut hits: Vec<_> = ranges.map(|range| buffer.lsp_range(range)).collect();
+                hits.sort_by_key(|hit| (hit.start, hit.end));
+                hits.dedup();
+                hits
+            })
+        });
+        let (host, git) = (host.downgrade(), self.git.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let page = work.await;
+            this.update_in(cx, |_, window, cx| {
+                if page.found.is_empty() {
+                    return;
+                }
+                let title = match page.found.len() {
+                    1 => format!("{title} · {first}"),
+                    count => format!("{title} · {count}"),
+                };
+                let view = cx.new(|cx| Editor::for_peek(page, git, cx));
+                let events = cx.subscribe_in(&view, window, Self::editor_event);
+                host.update(cx, |host, cx| {
+                    host.show_peek((title.into(), at), view, events, window, cx)
+                })
+                .ok();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn save_as(
         &mut self,
         editor: Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if editor.read(cx).results.is_some() {
+            return self.save_results(&editor, cx);
+        }
         let folder = self
             .root
             .as_ref()
@@ -193,6 +411,20 @@ impl Workspace {
         let Some(item) = self.items.get(ix).cloned() else {
             return;
         };
+        if let Item::Editor(editor) = &item
+            && editor
+                .read(cx)
+                .peek
+                .as_ref()
+                .is_some_and(|peek| peek.view.read(cx).buffer.is_dirty())
+        {
+            editor.update(cx, |editor, cx| editor.leave_peek(true, window, cx));
+            return self.toast(
+                "The peek has changes to save, it is in its own tab now",
+                false,
+                cx,
+            );
+        }
         let dirty = match &item {
             Item::Editor(editor)
                 if editor.read(cx).buffer.is_dirty() && !self.has_twin(editor, cx) =>
@@ -217,6 +449,7 @@ impl Workspace {
             let answer = answer.await;
             this.update_in(cx, |this, window, cx| {
                 match answer {
+                    Ok(0) if editor.read(cx).results.is_some() => this.save_results(&editor, cx),
                     Ok(0) if editor.read(cx).path.is_none() => {
                         return this.save_as(editor.clone(), window, cx);
                     }
@@ -245,6 +478,7 @@ impl Workspace {
 
     pub(super) fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.items.remove(ix);
+        self.tab_widths.borrow_mut().remove(&item.id());
         if let Item::Editor(editor) = &item
             && self.has_twin(editor, cx)
         {
@@ -417,18 +651,48 @@ impl Workspace {
     pub(super) fn render_tabs(&self, pane: panes::Shown, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors;
         let titles: Vec<_> = pane.items.iter().map(|item| item.title(cx)).collect();
-        let strip = h_flex()
-            .id("tab-bar")
-            .h_full()
-            .overflow_x_scroll()
-            .track_scroll(pane.tabs)
-            .on_scroll_wheel(cx.listener(|this, _, _, _| this.tab_glide = None))
-            .children(pane.items.iter().zip(titles.iter()).enumerate().map(
-                |(ix, (item, (title, icon, color)))| {
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for (title, ..) in &titles {
+            *names.entry(title).or_default() += 1;
+        }
+        let (mut shown, mut gaps) = (0..titles.len(), [px(0.); 2]);
+        if titles.len() > FEW {
+            let left = -pane.tabs.offset().x - BESIDE;
+            let view = pane.tabs.bounds().size.width.max(px(800.));
+            let right = left + view + BESIDE * 2.;
+            let (mut at, mut first, mut last) = (px(0.), None, 0);
+            for (ix, item) in pane.items.iter().enumerate() {
+                let end = at + self.tab_width(item);
+                if end < left {
+                    gaps[0] = end;
+                } else if at <= right {
+                    first.get_or_insert(ix);
+                    (last, gaps[1]) = (ix + 1, end);
+                }
+                at = end;
+            }
+            gaps[1] = at - gaps[1];
+            shown = first.unwrap_or(0)..last;
+        }
+        let gap = |width: Pixels| (width > px(0.)).then(|| div().flex_none().h_full().w(width));
+        let strip =
+            h_flex()
+                .id("tab-bar")
+                .h_full()
+                .overflow_x_scroll()
+                .track_scroll(pane.tabs)
+                .on_scroll_wheel(cx.listener(|this, _, _, _| this.tab_glide = None))
+                .children(gap(gaps[0]))
+                .children(shown.map(|ix| {
+                    let (item, (title, icon, color)) = (&pane.items[ix], &titles[ix]);
                     let dirty =
                         matches!(item, Item::Editor(editor) if editor.read(cx).buffer.is_dirty());
-                    let twin = titles.iter().filter(|(other, ..)| other == title).count() > 1;
-                    let folder = item.path(cx).filter(|_| twin).and_then(|path| {
+                    let twin = names[title.as_ref()] > 1;
+                    let place = match item {
+                        Item::Diff(view) => Some(view.read(cx).path.clone()),
+                        item => item.path(cx),
+                    };
+                    let folder = place.filter(|_| twin).and_then(|path| {
                         Some(path.parent()?.file_name()?.to_string_lossy().into_owned())
                     });
                     let label =
@@ -440,8 +704,15 @@ impl Workspace {
                         color: *color,
                     };
                     let (at, accent) = (pane.at, colors.element_selected);
+                    let (widths, id) = (self.tab_widths.clone(), item.id());
+                    let measure = canvas(
+                        move |bounds, _, _| widths.borrow_mut().insert(id, bounds.size.width),
+                        |_, _, _, _| {},
+                    );
                     div()
                         .id(("tab-slot", ix))
+                        .relative()
+                        .child(measure.absolute().size_full())
                         .h_full()
                         .flex_none()
                         .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
@@ -651,8 +922,8 @@ impl Workspace {
                                         )
                                 }),
                         )
-                },
-            ));
+                }))
+                .children(gap(gaps[1]));
         let this = cx.weak_entity();
         div()
             .relative()

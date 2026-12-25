@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
@@ -46,7 +46,8 @@ use crate::{
     git::graph::GitGraph,
     git::panel::GitPanel,
     git::pulls::{PullsPanel, view::PullView},
-    git::{self, Git, GitEvent},
+    git::{self, Git, GitEvent, film::FilmView},
+    hunt::HuntView,
     language::lsp::{Lsp, LspEvent, from_uri},
     language::problems::{Dock, ProblemsPanel},
     language::store::StoreView,
@@ -138,6 +139,8 @@ gpui::actions!(
         ZoomAgent,
         ShowExplorer,
         ShowSearch,
+        EditResults,
+        SearchShape,
         ShowGit,
         ShowApi,
         ToggleView,
@@ -174,6 +177,8 @@ gpui::actions!(
         ShowDocker,
         OpenToolbox,
         OpenReport,
+        OpenHunt,
+        OpenFilm,
         OpenThemes,
         OpenIcons,
         OpenAgents,
@@ -216,6 +221,8 @@ gpui::actions!(
         StopServers,
         ToggleFocusMode,
         OpenCommands,
+        ChangeRun,
+        ChangeBuild,
         OpenRecentFile,
         CloseProject,
         CloseOtherWindows,
@@ -244,7 +251,7 @@ pub enum Target {
     Range(Value),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Wanted {
     Run,
     Build,
@@ -265,6 +272,8 @@ enum Item {
     Image(Entity<ImageView>),
     Toolbox(Entity<ToolboxView>),
     Report(Entity<ReportView>),
+    Hunt(Entity<HuntView>),
+    Film(Entity<FilmView>),
     Themes(Entity<ThemesView>),
     Icons(Entity<IconsView>),
     Agents(Entity<CatalogView>),
@@ -273,6 +282,30 @@ enum Item {
 }
 
 impl Item {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Editor(view) => view.entity_id(),
+            Self::Diff(view) => view.entity_id(),
+            Self::Pull(view) => view.entity_id(),
+            Self::Ticket(view) => view.entity_id(),
+            Self::NewTicket(view) => view.entity_id(),
+            Self::Graph(view) => view.entity_id(),
+            Self::Settings(view) => view.entity_id(),
+            Self::Log(view) => view.entity_id(),
+            Self::Api(view) => view.entity_id(),
+            Self::Image(view) => view.entity_id(),
+            Self::Toolbox(view) => view.entity_id(),
+            Self::Report(view) => view.entity_id(),
+            Self::Hunt(view) => view.entity_id(),
+            Self::Film(view) => view.entity_id(),
+            Self::Themes(view) => view.entity_id(),
+            Self::Icons(view) => view.entity_id(),
+            Self::Agents(view) => view.entity_id(),
+            Self::Store(view) => view.entity_id(),
+            Self::Import(view) => view.entity_id(),
+        }
+    }
+
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Editor(view) => view.focus_handle(cx),
@@ -287,6 +320,8 @@ impl Item {
             Self::Image(view) => view.focus_handle(cx),
             Self::Toolbox(view) => view.focus_handle(cx),
             Self::Report(view) => view.focus_handle(cx),
+            Self::Hunt(view) => view.focus_handle(cx),
+            Self::Film(view) => view.focus_handle(cx),
             Self::Themes(view) => view.focus_handle(cx),
             Self::Icons(view) => view.focus_handle(cx),
             Self::Agents(view) => view.focus_handle(cx),
@@ -310,6 +345,9 @@ impl Item {
             (title, icon, color)
         };
         match self {
+            Self::Editor(view) if view.read(cx).results.is_some() => {
+                (view.read(cx).title.clone(), IconName::Search, Color::Accent)
+            }
             Self::Editor(view) => file(view.read(cx).title.clone()),
             Self::Image(view) => file(
                 view.read(cx)
@@ -367,6 +405,16 @@ impl Item {
             },
             Self::Settings(_) => ("Settings".into(), IconName::Settings, Color::Muted),
             Self::Toolbox(_) => ("Toolbox".into(), IconName::Wrench, Color::Accent),
+            Self::Film(view) => {
+                let name = view.read(cx).path.file_name().unwrap_or_default();
+                let title = format!("Film: {}", name.to_string_lossy());
+                (title.into(), IconName::History, Color::Accent)
+            }
+            Self::Hunt(_) => (
+                "When did it break?".into(),
+                IconName::History,
+                Color::Accent,
+            ),
             Self::Report(_) => ("Work summary".into(), IconName::Calendar, Color::Accent),
             Self::Themes(_) => ("Themes".into(), IconName::Palette, Color::Accent),
             Self::Icons(_) => ("Icons".into(), IconName::Palette, Color::Accent),
@@ -464,12 +512,15 @@ pub struct Workspace {
     visited: (Vec<(PathBuf, Target)>, usize),
     runs: (Option<PathBuf>, Rc<Vec<actions::FileAction>>),
     project_runs: Rc<Vec<(PathBuf, Vec<actions::FileAction>)>>,
+    assigned: Vec<actions::FileAction>,
     scattered: bool,
     toasts: Vec<Toast>,
     next_toast: usize,
     moving: bool,
     tabs: ScrollHandle,
     tab_glide: Option<Instant>,
+    tab_widths: Rc<RefCell<HashMap<EntityId, Pixels>>>,
+    settling: Option<Task<()>>,
     chip: Rc<Cell<Bounds<Pixels>>>,
     autosaves: HashMap<EntityId, Task<()>>,
     drafts: HashMap<EntityId, Task<()>>,
@@ -615,6 +666,7 @@ impl Workspace {
             }),
             cx.observe_global::<settings::Settings>(|this, cx| {
                 this.pilot_settle(cx);
+                this.find_assigned(cx);
                 this.left_width = width("sidebar_width", cx);
                 this.right_width = width("agent_width", cx);
                 if this.right && !settings::flag("ai", cx) {
@@ -622,6 +674,10 @@ impl Workspace {
                     this.talker().update(cx, |agent, _| agent.zoomed = false);
                 }
                 cx.notify();
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.catch_up(cx);
+                async {}
             }),
         ];
         let weak = cx.weak_entity();
@@ -652,6 +708,7 @@ impl Workspace {
             recent: VecDeque::new(),
             runs: Default::default(),
             project_runs: Rc::default(),
+            assigned: Vec::new(),
             scattered: false,
             panel,
             left: settings::flag("sidebar_open", cx),
@@ -685,6 +742,8 @@ impl Workspace {
             moving: false,
             tabs: ScrollHandle::new(),
             tab_glide: None,
+            tab_widths: Rc::default(),
+            settling: None,
             chip: Rc::default(),
             autosaves: HashMap::new(),
             drafts: HashMap::new(),
@@ -888,6 +947,11 @@ impl Workspace {
                 _ => None,
             })
             .collect()
+    }
+
+    fn peeks(&self, cx: &App) -> Vec<Entity<Editor>> {
+        let peek = |editor: &Entity<Editor>| Some(editor.read(cx).peek.as_ref()?.view.clone());
+        self.editors().iter().filter_map(peek).collect()
     }
 
     pub fn editor_for(&self, path: &Path, cx: &App) -> Option<Entity<Editor>> {
@@ -1493,12 +1557,7 @@ impl Workspace {
                 if !*send {
                     return self.draft_for_agent(text.clone(), window, cx);
                 }
-                if !self.right {
-                    self.toggle_agent(window, cx);
-                }
-                self.mate = None;
-                self.agent
-                    .update(cx, |agent, cx| agent.ask(text.clone(), cx));
+                self.ask_agent(text.clone(), window, cx)
             }
             EditorEvent::Formatters => self.pick_formatter(editor.clone(), window, cx),
             EditorEvent::Locations {
@@ -1510,6 +1569,10 @@ impl Workspace {
                 let title = (title.clone(), word.clone());
                 self.show_places(title, found.clone(), defined.clone(), window, cx)
             }
+            EditorEvent::Peek { title, at, found } => {
+                self.show_peek(editor, (title.clone(), *at), found, window, cx)
+            }
+            EditorEvent::Unpeeked(view) => self.add_editor(view.clone(), window, cx),
             EditorEvent::Actions(found) => {
                 let position = caret_point(editor, cx);
                 let found = found.clone();
@@ -1780,6 +1843,25 @@ impl Workspace {
         }
     }
 
+    pub fn open_film(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.active_editor().and_then(|editor| {
+            let editor = editor.read(cx);
+            let text = editor.buffer.rope.to_string();
+            Some((editor.path.clone()?, text, editor.git.clone()))
+        });
+        let Some((path, text, git)) = opened else {
+            return self.toast("Open a file first", false, cx);
+        };
+        let mut items = self.items.iter();
+        if let Some(ix) =
+            items.position(|item| matches!(item, Item::Film(view) if view.read(cx).path == path))
+        {
+            self.remove(ix, window, cx);
+        }
+        let view = cx.new(|cx| FilmView::new(path, text, git, cx));
+        self.add(Item::Film(view), window, cx);
+    }
+
     pub fn open_graph(
         &mut self,
         file: Option<PathBuf>,
@@ -1817,11 +1899,28 @@ impl Workspace {
         }
     }
 
-    pub fn show_tools(&mut self, lint: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_settings(Section::Servers, window, cx);
+    fn assign(&mut self, button: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(Section::Commands, window, cx);
         if let Some(Item::Settings(view)) = self.items.get(self.active) {
-            view.clone()
-                .update(cx, |view, _| view.page = if lint { 2 } else { 1 });
+            let commands = view.read(cx).commands.clone();
+            commands.update(cx, |view, cx| view.assign(button, window, cx));
+        }
+    }
+
+    pub fn show_tools(&mut self, lint: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Section::Servers, if lint { 2 } else { 1 }, window, cx);
+    }
+
+    pub fn show_page(
+        &mut self,
+        section: Section,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_settings(section, window, cx);
+        if let Some(Item::Settings(view)) = self.items.get(self.active) {
+            view.clone().update(cx, |view, _| view.page = page);
         }
     }
 
@@ -2142,6 +2241,8 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Run: Start the project or this file", Play, RunProject;
         "Run: Build the project", Hammer, BuildProject;
         "Run: Debug the project or this file", Bug, DebugProject;
+        "Run: Change what Run does", Settings, ChangeRun;
+        "Run: Change what Build does", Settings, ChangeBuild;
         "Test: Show the tests", Flask, ShowTests;
         "Test: Run every test", Play, RunAllTests;
         "Test: Run the test at the cursor", Play, RunNearestTest;
@@ -2172,11 +2273,15 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Toggle inlay hints", Type, ToggleInlayHints;
         "Toggle references next to functions", ListTree, ToggleLenses;
         "Go to definition", ArrowUpRight, editor::GoToDefinition;
+        "Peek definition", Eye, editor::PeekDefinition;
+        "Peek references", Eye, editor::PeekReferences;
         "Find references", ListTree, editor::FindReferences;
         "Next result", ArrowDown, NextResult;
         "Previous result", ArrowUp, PreviousResult;
         "Go to matching bracket", Braces, editor::GoToBracket;
         "Search in files", Search, ShowSearch;
+        "Edit the search results together", Pencil, EditResults;
+        "Search and replace by structure", Search, SearchShape;
         "Find in file", Search, editor::Find;
         "Replace in file", Pencil, editor::Replace;
         "Rename symbol", Pencil, editor::Rename;
@@ -2269,6 +2374,8 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Tickets: New", Plus, CreateTicket;
         "Docker: Show containers", Layers, ShowDocker;
         "Toolbox", Wrench, OpenToolbox;
+        "Git: When did it break?", History, OpenHunt;
+        "Git: Film of this file", History, OpenFilm;
         "Work summary: daily, weekly or your own", Calendar, OpenReport;
         "Themes: Browse, create and import", Palette, OpenThemes;
         "File icons: Browse, import and change", Palette, OpenIcons;
@@ -2577,6 +2684,10 @@ impl Render for Workspace {
             CreateTicket => |this, window, cx| this.new_ticket(window, cx),
             ShowTickets => |this, window, cx| this.show_panel(Panel::Tickets, window, cx),
             ShowDocker => |this, window, cx| if docker::enabled(cx) { this.show_panel(Panel::Docker, window, cx) } else { this.toast("Docker was not found. You can turn this on in Settings › Terminal and Docker.", false, cx) },
+            OpenFilm => |this, window, cx| this.open_film(window, cx),
+            OpenHunt => |this, window, cx| if let Some(root) = this.root.clone() {
+                this.open_hunt(root.to_path_buf(), window, cx);
+            },
             OpenReport => |this, window, cx| this.open_report(false, window, cx),
             OpenToolbox => |this, window, cx| this.open_toolbox(None, window, cx),
             OpenThemes => |this, window, cx| this.open_themes(false, window, cx),
@@ -2585,6 +2696,11 @@ impl Render for Workspace {
             OpenStore => |this, window, cx| this.open_store(window, cx),
             ToggleMinimap => |_this, _w, cx| settings::toggle("minimap", cx),
             FindTodos => |this, window, cx| this.search_for(r"\b(TODO|FIXME|BUG|HACK|XXX)\b", "", true, window, cx),
+            EditResults => |this, window, cx| this.edit_results(window, cx),
+            SearchShape => |this, window, cx| {
+                this.search.update(cx, |search, cx| search.by_shape(cx));
+                this.reveal_panel(Panel::Search, window, cx)
+            },
             ShowSearch => |this, window, cx| {
                 let text = this.active_editor().and_then(|editor| editor.read(cx).selected_text()).filter(|text| !text.contains('\n'));
                 match text {
@@ -2695,6 +2811,8 @@ impl Render for Workspace {
             PanelNext => |this, window, cx| this.vim_panel(4, window, cx),
             ToggleFocusMode => |this, window, cx| this.toggle_focus_mode(window, cx),
             OpenCommands => |this, window, cx| this.show_settings(Section::Commands, window, cx),
+            ChangeRun => |this, window, cx| this.assign("run", window, cx),
+            ChangeBuild => |this, window, cx| this.assign("build", window, cx),
             StartTour => |this, window, cx| this.start_tour(window, cx),
             InstallServer => |this, _w, cx| this.install_server(cx),
             TrustProject => |this, window, cx| this.ask_trust(window, cx),

@@ -333,6 +333,7 @@ fn simple(
         )]),
         "editor.codeLens" => yes("code_lens"),
         "editor.linkedEditing" => yes("linked_tags"),
+        "editor.occurrencesHighlight" => unless("highlight_word", &["off"]),
         "editor.semanticHighlighting.enabled" => yes("semantic_colors"),
         "editor.stickyScroll.enabled" => yes("sticky_scroll"),
         "editor.stickyScroll.maxLineCount" => {

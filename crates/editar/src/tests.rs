@@ -54,6 +54,7 @@ pub enum TestEvent {
     Started,
     Message(String, bool),
     Debug(Launch),
+    Hunt(PathBuf, String, Option<PathBuf>),
 }
 
 struct Run {
@@ -784,6 +785,23 @@ impl Tests {
             out.faults.dedup_by_key(|(line, _)| *line);
         }
         out
+    }
+
+    pub fn hunt(&mut self, path: &Path, group: &str, name: &str, cx: &mut Context<Self>) {
+        self.reread(path);
+        let file = self.files.iter().find(|file| file.path == path);
+        let found = file.and_then(|file| {
+            let mut all = file.tests.iter();
+            let test = all.find(|test| test.found.group == group && test.found.name == name)?;
+            let command = find::plainly(&file.unit, path, &test.found);
+            let apart = file.unit.runner != find::Runner::Cargo
+                || path.starts_with(file.unit.dir.join("tests"));
+            let kept = apart.then(|| path.to_path_buf());
+            Some(TestEvent::Hunt(file.unit.dir.clone(), command, kept))
+        });
+        if let Some(found) = found {
+            cx.emit(found);
+        }
     }
 
     pub fn launch(&mut self, path: &Path, group: &str, name: &str, cx: &mut Context<Self>) {

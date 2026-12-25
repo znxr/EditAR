@@ -158,6 +158,26 @@ struct Offer {
     control: AnyElement,
 }
 
+impl Offer {
+    fn row(self, keys: &'static [&'static str]) -> Row {
+        Row {
+            keys,
+            label: self.name,
+            detail: self.failure.unwrap_or(self.detail),
+            control: h_flex()
+                .gap_3()
+                .child(
+                    Label::new(self.state.0)
+                        .size(LabelSize::Small)
+                        .color(self.state.1),
+                )
+                .child(self.control)
+                .into_any_element(),
+            stacked: false,
+        }
+    }
+}
+
 struct Row {
     keys: &'static [&'static str],
     label: SharedString,
@@ -183,7 +203,7 @@ pub struct SettingsView {
     search: Entity<TextInput>,
     font: Entity<TextInput>,
     family: String,
-    commands: Entity<CommandsView>,
+    pub commands: Entity<CommandsView>,
     services: Entity<ServicesView>,
     languages: Entity<LanguagesView>,
     options: Option<Entity<OptionsView>>,
@@ -362,7 +382,9 @@ impl SettingsView {
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.section = section;
+        if std::mem::replace(&mut self.section, section) != section {
+            self.page = 0;
+        }
         self.options = None;
         self.recording = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -714,6 +736,12 @@ impl SettingsView {
                     &["linked_tags"],
                     "Edit both tags at once",
                     "Changes the closing HTML or JSX tag while you edit the opening one.",
+                    cx,
+                ),
+                toggle(
+                    &["highlight_word"],
+                    "Mark the same word",
+                    "Softly marks where else the word at the cursor, or the selected text, appears.",
                     cx,
                 ),
                 toggle(
@@ -1313,8 +1341,8 @@ impl SettingsView {
             .collect()
     }
 
-    fn agent_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
-        let master = Row {
+    fn agent_master(&self, cx: &App) -> Row {
+        Row {
             keys: &["ai"],
             label: "AI features".into(),
             detail: "Turn off to hide the agent and everything that mentions it.".into(),
@@ -1322,19 +1350,33 @@ impl SettingsView {
                 .on_click(|_, _, cx| settings::toggle("ai", cx))
                 .into_any_element(),
             stacked: false,
-        };
-        if !settings::flag("ai", cx) {
-            return vec![master];
         }
+    }
+
+    fn agent_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
+        let mut rows = vec![self.agent_master(cx)];
+        if settings::flag("ai", cx) {
+            let offers = self.agent_offers(cx).into_iter();
+            rows.extend(offers.map(|offer| offer.row(&["agents"])));
+            rows.extend(self.model_rows(cx));
+            rows.extend(self.help_rows(cx));
+            rows.extend(self.chat_rows(cx));
+        }
+        rows
+    }
+
+    fn agent_offers(&self, cx: &mut Context<Self>) -> Vec<Offer> {
         catalog::check(cx);
         let current = settings::text("agent", cx);
-        let mut rows: Vec<_> = agents::names(cx)
+        let mut out: Vec<_> = agents::names(cx)
             .into_iter()
             .map(|name| {
                 let selected = name == current;
-                let state = agents::state(&name, cx);
-                let (text, color) = match &state {
-                    agents::Install::Ready => ("Ready", Color::Success),
+                let install = agents::state(&name, cx);
+                let ready = install == agents::Install::Ready;
+                let state = match &install {
+                    agents::Install::Ready if selected => ("In use", Color::Success),
+                    agents::Install::Ready => ("Ready", Color::Muted),
                     agents::Install::Running => ("Installing…", Color::Accent),
                     agents::Install::Removing => ("Removing…", Color::Muted),
                     agents::Install::Missing if agents::needs_adapter(&name) => {
@@ -1343,86 +1385,83 @@ impl SettingsView {
                     agents::Install::Missing => ("Not installed", Color::Placeholder),
                     agents::Install::Failed(_) => ("Failed", Color::Danger),
                 };
-                let detail = match &state {
+                let failure = match &install {
                     agents::Install::Failed(error) => {
-                        error.lines().last().unwrap_or_default().to_string()
+                        Some(error.lines().last().unwrap_or_default().to_string().into())
                     }
-                    _ => agents::describe(&name, cx),
+                    _ => None,
                 };
                 let (picked, installed, removed) = (name.clone(), name.clone(), name.clone());
                 let busy = agents::is_busy(&name, cx);
                 let newer = catalog::newer(&name);
-                let ours = agents::is_known(&name) || newer.is_some();
+                let ours =
+                    (agents::is_known(&name) || newer.is_some()) && agents::is_managed(&name, cx);
+                let id = |what: &str| SharedString::from(format!("{what}-{name}"));
                 let control = h_flex()
-                    .gap_3()
-                    .child(Label::new(text).size(LabelSize::Small).color(color))
-                    .when(ours && agents::is_managed(&name, cx), |this| {
-                        let label: SharedString = if let Some(version) = newer {
-                            format!("Update to {version}").into()
-                        } else if state == agents::Install::Ready {
-                            "Update".into()
-                        } else if agents::needs_adapter(&name) {
-                            "Install adapter".into()
+                    .gap_1p5()
+                    .when(ours, |this| {
+                        let fetch = move |cx: &mut App| agents::install(&installed, cx);
+                        this.child(if ready && newer.is_none() {
+                            IconButton::new(id("install"), IconName::Refresh)
+                                .size(ButtonSize::Compact)
+                                .disabled(busy)
+                                .tooltip("Update")
+                                .on_click(move |_, _, cx| fetch(cx))
+                                .into_any_element()
                         } else {
-                            "Install".into()
-                        };
-                        this.child(
-                            Button::new(SharedString::from(format!("install-{name}")), label)
+                            let label = match newer {
+                                Some(version) => format!("Update to {version}"),
+                                None if agents::needs_adapter(&name) => "Install adapter".into(),
+                                None => "Install".into(),
+                            };
+                            Button::new(id("install"), label)
                                 .icon(IconName::Download)
                                 .size(ButtonSize::Compact)
                                 .disabled(busy)
-                                .on_click(move |_, _, cx| agents::install(&installed, cx)),
-                        )
+                                .on_click(move |_, _, cx| fetch(cx))
+                                .into_any_element()
+                        })
                     })
                     .when(agents::is_downloaded(&name, cx), |this| {
                         this.child(
-                            IconButton::new(
-                                SharedString::from(format!("remove-{name}")),
-                                IconName::Trash,
-                            )
-                            .size(ButtonSize::Compact)
-                            .disabled(busy)
-                            .tooltip("Disconnect and delete the download")
-                            .on_click(move |_, window, cx| {
-                                agents::ask_remove(removed.clone(), window, cx)
-                            }),
+                            IconButton::new(id("remove"), IconName::Trash)
+                                .size(ButtonSize::Compact)
+                                .disabled(busy)
+                                .tooltip("Disconnect and delete the download")
+                                .on_click(move |_, window, cx| {
+                                    agents::ask_remove(removed.clone(), window, cx)
+                                }),
                         )
                     })
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("use-{name}")),
-                            if selected { "In use" } else { "Use" },
+                    .when(ready && !selected, |this| {
+                        this.child(
+                            Button::new(id("use"), "Use")
+                                .size(ButtonSize::Compact)
+                                .on_click(move |_, _, cx| {
+                                    settings::set("agent", json!(picked), cx)
+                                }),
                         )
-                        .size(ButtonSize::Compact)
-                        .selected(selected)
-                        .on_click(move |_, _, cx| settings::set("agent", json!(picked), cx)),
-                    );
-                Row {
-                    keys: &["agents"],
-                    label: name.into(),
-                    detail: detail.into(),
+                    });
+                Offer {
+                    group: if ready {
+                        Group::Installed
+                    } else {
+                        Group::Suggested
+                    },
+                    detail: agents::describe(&name, cx).into(),
+                    name: name.into(),
+                    failure,
+                    state,
                     control: control.into_any_element(),
-                    stacked: false,
                 }
             })
             .collect();
-        rows.insert(0, master);
-        rows.push(Row {
-            keys: &["agents"],
-            label: "More agents".into(),
-            detail: "Install others from the open registry of the Agent Client Protocol.".into(),
-            control: Button::new("agent-catalog", "Open the catalog")
-                .icon(IconName::Bot)
-                .size(ButtonSize::Compact)
-                .on_click(|_, window, cx| {
-                    act(window, cx, |workspace, window, cx| {
-                        workspace.open_agents(window, cx)
-                    })
-                })
-                .into_any_element(),
-            stacked: false,
-        });
-        rows.extend(self.model_rows(cx));
+        out.sort_by_key(|offer| offer.state.0 != "In use");
+        out
+    }
+
+    fn help_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
+        let mut rows = Vec::new();
         let (detail, control) = crate::copilot::render(cx);
         rows.push(Row { keys: &["ai_completion"], label: "Complete code with AI".into(), detail: format!("Grey text while you type. Tab accepts it, {} Right only a word, Escape hides it. It sends the file you are in to GitHub, never files with secrets.", if cfg!(target_os = "macos") { "Option" } else { "Ctrl" }).into(), control: segmented("ai_completion", same(["On", "When I ask", "Off"]), cx), stacked: false });
         if crate::copilot::is_on(cx) {
@@ -1439,6 +1478,10 @@ impl SettingsView {
             Row { keys: &["proactive_ideas"], label: "Warn about real bugs".into(), detail: "Now and then it reviews what you just saved, and only speaks if it is sure.".into(), control: Switch::new("proactive_ideas", settings::flag("proactive_ideas", cx)).on_click(|_, _, cx| settings::toggle("proactive_ideas", cx)).into_any_element(), stacked: false },
             Row { keys: &["proactive_limit"], label: "Most times per hour".into(), detail: "How often it can start on its own.".into(), control: number("proactive_limit", vec![3, 6, 12, 30, 60], "", cx), stacked: false },
         ]);
+        rows
+    }
+
+    fn chat_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
         let switches: [(&'static [&'static str; 1], &'static str, &'static str); 7] = [
             (
                 &["agent_tools"],
@@ -1476,18 +1519,97 @@ impl SettingsView {
                 "At full width, shows the project, the plan, the changes and the previous chats.",
             ),
         ];
-        rows.extend(switches.into_iter().map(|(keys, label, detail)| {
-            Row {
-                keys,
-                label: label.into(),
-                detail: detail.into(),
-                control: Switch::new(keys[0], settings::flag(keys[0], cx))
-                    .on_click(move |_, _, cx| settings::toggle(keys[0], cx))
-                    .into_any_element(),
-                stacked: false,
-            }
-        }));
-        rows
+        let rows = switches.into_iter().map(|(keys, label, detail)| Row {
+            keys,
+            label: label.into(),
+            detail: detail.into(),
+            control: Switch::new(keys[0], settings::flag(keys[0], cx))
+                .on_click(move |_, _, cx| settings::toggle(keys[0], cx))
+                .into_any_element(),
+            stacked: false,
+        });
+        rows.collect()
+    }
+
+    fn render_agent(&self, cx: &mut Context<Self>) -> Div {
+        let colors = cx.theme().colors;
+        let master = render_row(self.agent_master(cx), cx);
+        if !settings::flag("ai", cx) {
+            return v_flex().w_full().child(master);
+        }
+        let control = ["Agents", "Chat", "While you code"]
+            .into_iter()
+            .fold(SegmentedControl::new("agent-page"), |control, label| {
+                control.option(label, None)
+            })
+            .selected(self.page)
+            .on_select(cx.processor(|this, ix: usize, _, cx| {
+                this.page = ix;
+                cx.notify();
+            }));
+        let (mut cards, rows) = (
+            Vec::new(),
+            match self.page {
+                0 => self.model_rows(cx),
+                1 => self.chat_rows(cx),
+                _ => self.help_rows(cx),
+            },
+        );
+        if self.page == 0 {
+            let (ready, rest): (Vec<_>, Vec<_>) = self
+                .agent_offers(cx)
+                .into_iter()
+                .partition(|offer| offer.group == Group::Installed);
+            cards.extend(render_card(
+                "Installed",
+                "Choose the one the side panel talks to.",
+                ready,
+                cx,
+            ));
+            cards.extend(render_card(
+                "Available",
+                "Install one to use it with your own account.",
+                rest,
+                cx,
+            ));
+        }
+        let rows: Vec<_> = rows.into_iter().map(|row| render_row(row, cx)).collect();
+        v_flex()
+            .w_full()
+            .gap_6()
+            .child(master)
+            .child(
+                h_flex()
+                    .w_full()
+                    .child(h_flex().child(control))
+                    .child(div().flex_1())
+                    .when(self.page == 0, |this| {
+                        this.child(
+                            Button::new("agent-catalog", "Find more")
+                                .icon(IconName::Search)
+                                .size(ButtonSize::Compact)
+                                .tooltip("More agents from the open registry of the Agent Client Protocol")
+                                .on_click(|_, window, cx| {
+                                    act(window, cx, |workspace, window, cx| {
+                                        workspace.open_agents(window, cx)
+                                    })
+                                }),
+                        )
+                    }),
+            )
+            .children(cards)
+            .child(
+                v_flex()
+                    .w_full()
+                    .when(self.page == 0, |this| {
+                        let name = settings::text("agent", cx);
+                        this.child(Label::new(format!("Options of {name}")).semibold())
+                    })
+                    .when(self.page > 0, |this| {
+                        this.border_t_1().border_color(colors.border_variant)
+                    })
+                    .children(rows),
+            )
     }
 
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
@@ -1498,21 +1620,7 @@ impl SettingsView {
                 Group::Formatter => &["tools", "formatter"],
                 Group::Linter => &["tools", "linter"],
             };
-            Row {
-                keys,
-                label: offer.name,
-                detail: offer.failure.unwrap_or(offer.detail),
-                control: h_flex()
-                    .gap_3()
-                    .child(
-                        Label::new(offer.state.0)
-                            .size(LabelSize::Small)
-                            .color(offer.state.1),
-                    )
-                    .child(offer.control)
-                    .into_any_element(),
-                stacked: false,
-            }
+            offer.row(keys)
         }));
         rows
     }
@@ -1811,7 +1919,6 @@ impl SettingsView {
     }
 
     fn render_servers(&self, cx: &mut Context<Self>) -> Div {
-        let colors = cx.theme().colors;
         let offers = self.offers(cx);
         let count = |groups: &[Group]| {
             offers
@@ -1864,74 +1971,7 @@ impl SettingsView {
             let (mine, rest): (Vec<_>, Vec<_>) =
                 offers.into_iter().partition(|offer| offer.group == *group);
             offers = rest;
-            if mine.is_empty() {
-                continue;
-            }
-            let last = mine.len() - 1;
-            let lines = mine.into_iter().enumerate().map(|(ix, offer)| {
-                let failed = offer.failure.is_some();
-                h_flex()
-                    .w_full()
-                    .px_4()
-                    .py(ui::fit(10., 5.))
-                    .gap_3()
-                    .when(ix != last, |this| {
-                        this.border_b_1().border_color(colors.border_variant)
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(offer.state.1.hsla(cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(offer.name).medium().truncate())
-                            .child(
-                                Label::new(offer.failure.unwrap_or(offer.detail))
-                                    .size(LabelSize::Small)
-                                    .color(if failed { Color::Danger } else { Color::Muted })
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        Label::new(offer.state.0)
-                            .size(LabelSize::Small)
-                            .color(offer.state.1),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .min_w(rems_from_px(112.))
-                            .justify_end()
-                            .child(offer.control),
-                    )
-            });
-            cards.push(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        h_flex().gap_2().child(Label::new(*title).semibold()).child(
-                            Label::new(*about)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(colors.border_variant)
-                            .bg(colors.surface.opacity(0.5))
-                            .children(lines),
-                    )
-                    .into_any_element(),
-            );
+            cards.extend(render_card(title, about, mine, cx));
         }
         let memory: Vec<_> = if self.page == 0 {
             self.memory_rows(cx)
@@ -2466,6 +2506,82 @@ impl SettingsView {
     }
 }
 
+fn render_card(
+    title: &'static str,
+    about: &'static str,
+    mine: Vec<Offer>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let colors = cx.theme().colors;
+    if mine.is_empty() {
+        return None;
+    }
+    let last = mine.len() - 1;
+    let lines = mine.into_iter().enumerate().map(|(ix, offer)| {
+        let failed = offer.failure.is_some();
+        h_flex()
+            .w_full()
+            .px_4()
+            .py(ui::fit(10., 5.))
+            .gap_3()
+            .when(ix != last, |this| {
+                this.border_b_1().border_color(colors.border_variant)
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(offer.state.1.hsla(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(offer.name).medium().truncate())
+                    .child(
+                        Label::new(offer.failure.unwrap_or(offer.detail))
+                            .size(LabelSize::Small)
+                            .color(if failed { Color::Danger } else { Color::Muted })
+                            .truncate(),
+                    ),
+            )
+            .child(
+                Label::new(offer.state.0)
+                    .size(LabelSize::Small)
+                    .color(offer.state.1),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .min_w(rems_from_px(112.))
+                    .justify_end()
+                    .child(offer.control),
+            )
+    });
+    Some(
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new(title).semibold())
+                    .child(Label::new(about).size(LabelSize::Small).color(Color::Muted)),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(colors.border_variant)
+                    .bg(colors.surface.opacity(0.5))
+                    .children(lines),
+            )
+            .into_any_element(),
+    )
+}
+
 fn render_row(row: Row, cx: &App) -> AnyElement {
     let colors = cx.theme().colors;
     let key = row.keys[0];
@@ -2971,6 +3087,14 @@ impl Render for SettingsView {
                     .child(div().w_full().min_w_0().child(self.languages.clone()))
                     .child(body),
             )
+        } else if self.section == Section::Agent {
+            let body = self.render_agent(cx);
+            self.scrolled(
+                v_flex()
+                    .gap_4()
+                    .child(self.render_header(Section::Agent, false, cx))
+                    .child(body),
+            )
         } else if self.section == Section::Services {
             self.scrolled(
                 v_flex()
@@ -3007,6 +3131,9 @@ impl Render for SettingsView {
                 },
             )
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.search.read(cx).focus(window)
+            }))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
                 this.search.update(cx, |search, cx| search.clear(cx))
             }))

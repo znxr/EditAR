@@ -188,6 +188,7 @@ pub fn defaults() -> Value {
         "inlay_hints": true,
         "code_lens": true,
         "linked_tags": true,
+        "highlight_word": true,
         "ai_completion": "Off",
         "inline_values": true,
         "semantic_colors": true,

@@ -289,6 +289,10 @@ def references():
     start(folder)
     open_file("main.rs", "3:18")
     time.sleep(60)
+    command("Peek definition")
+    time.sleep(3)
+    shot("references-0-peek")
+    press("Escape")
     press("F12", shift=True, wait=5)
     shot("references-1-list")
     press("Enter", wait=2)
@@ -577,6 +581,83 @@ def remote():
         daemon.terminate()
 
 
+def basics():
+    folder = WORK / "basics"
+    name = "play.sh" if MAC else "play.bat"
+    done = OUT / "own-run"
+    save(f"basics/{name}", f'#!/bin/sh\ntouch "{done}"\n' if MAC else f'@echo done> "{done}"\r\n')
+    (folder / name).chmod(0o755)
+    save("basics/notes.md", "# Notes\n\nThe river.\n" + "\nA line.\n" * 60 + "\nThe last river.\n")
+    save("basics/pairs.js", "pair(f(a, b), [1, 2])\n")
+    save("basics/more.txt", "One more river\n")
+    save("basics/options.jsonc", '// Options\n{\n    "size": 1,\n    // "old": 2,\n}\n')
+    start(folder, custom_commands=[{"name": "Play", "kind": "terminal", "run": name, "button": "run"}])
+    open_file("options.jsonc")
+    shot("basics-1-form")
+    open_file("notes.md")
+    press("f", control=True)
+    write("river")
+    press("Enter")
+    shot("basics-2-find")
+    press("Escape")
+    command("Run: Start")
+    check("basics: Run starts the script of the user", made("own-run", 60))
+    shot("basics-3-run")
+    command("Search in files")
+    write("river")
+    time.sleep(2)
+    command("Edit the search results together")
+    write("lake")
+    press("s", control=True, wait=2)
+    shot("basics-4-results")
+    texts = [(folder / name).read_text(encoding="utf-8") for name in ("notes.md", "more.txt")]
+    check("basics: the results change together", [text.count("lake") for text in texts] == [2, 1])
+    command("Search and replace by structure")
+    press("a", control=True)
+    write("pair{(}$1, $2{)}" if not MAC else "pair($1, $2)")
+    press("Tab")
+    write("two{(}$2, $1{)}" if not MAC else "two($2, $1)")
+    time.sleep(2)
+    press("Enter", wait=2)
+    shot("basics-5-structure")
+    press("s", control=True, wait=2)
+    text = (folder / "pairs.js").read_text(encoding="utf-8")
+    check("basics: the code changes by structure", text == "two([1, 2], f(a, b))\n")
+    is_open("after the basics")
+    stop()
+
+
+def hunt():
+    folder = WORK / "hunt"
+    git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder)
+    save("hunt/check.js", f"""const fs = require("fs");
+const text = fs.readFileSync("price.txt", "utf8");
+fs.appendFileSync({json.dumps(str(OUT / "tries"))}, text);
+process.exit(text.startsWith("good") ? 0 : 1);
+""")
+    git("init", "-qb", "main")
+    for ix in range(1, 13):
+        save("hunt/price.txt", f"{'good' if ix < 6 else 'bad'} {ix}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"price {ix}")
+    start(folder)
+    command("When did it break?")
+    press("a", control=True)
+    write("node check.js")
+    press("Enter", wait=12)
+    shot("hunt")
+    tries = (OUT / "tries").read_text(encoding="utf-8").split("\n") if (OUT / "tries").exists() else []
+    check("the commit that broke it is found", {"good 5", "bad 6"} <= set(tries))
+    is_open("after looking for a commit")
+    open_file("price.txt")
+    command("Film of this file")
+    time.sleep(3)
+    press("Home", wait=2)
+    shot("film")
+    is_open("after the film of a file")
+    stop()
+
+
 def main():
     prepare()
     start(WORK)
@@ -587,6 +668,8 @@ def main():
     conflicts()
     is_open("after everything else")
     stop()
+    basics()
+    hunt()
     references()
     routes()
     pulls()

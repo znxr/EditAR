@@ -42,6 +42,14 @@ fn versions(place: &Path) -> Vec<u128> {
     found
 }
 
+pub fn saves(path: &Path) -> Vec<(i64, PathBuf)> {
+    let place = folder("history").join(code(&path.to_string_lossy()));
+    let times = versions(&place).into_iter();
+    times
+        .map(|time| ((time / 1000) as i64, place.join(time.to_string())))
+        .collect()
+}
+
 fn thin(times: &[u128]) -> Option<u128> {
     let inner = 1..times.len().saturating_sub(10);
     inner
@@ -163,6 +171,7 @@ fn draft_file(editor: &Entity<Editor>, cx: &App) -> PathBuf {
 
 pub fn can_hold(editor: &Editor) -> bool {
     editor.buffer.rope.len_bytes() <= LARGE
+        && editor.results.is_none()
         && !editor
             .path
             .as_ref()

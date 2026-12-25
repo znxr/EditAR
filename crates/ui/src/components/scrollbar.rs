@@ -1,25 +1,79 @@
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, HitboxBehavior, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-    Window, canvas, div, fill, point, prelude::FluentBuilder, px, size,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::FluentBuilder, px,
+    size,
 };
 use theme::ActiveTheme;
 
 const WIDTH: Pixels = px(10.);
 
+const ROW: Pixels = px(60.);
+
+#[derive(Clone)]
+pub enum Handle {
+    Pixels(ScrollHandle),
+    Items(ListState),
+}
+
+impl From<ScrollHandle> for Handle {
+    fn from(handle: ScrollHandle) -> Self {
+        Self::Pixels(handle)
+    }
+}
+
+impl From<ListState> for Handle {
+    fn from(list: ListState) -> Self {
+        Self::Items(list)
+    }
+}
+
+impl Handle {
+    fn max_offset(&self) -> gpui::Size<Pixels> {
+        match self {
+            Self::Pixels(handle) => handle.max_offset(),
+            Self::Items(list) => size(px(0.), ROW * list.item_count().saturating_sub(1) as f32),
+        }
+    }
+
+    fn offset(&self) -> gpui::Point<Pixels> {
+        match self {
+            Self::Pixels(handle) => handle.offset(),
+            Self::Items(list) => {
+                let top = list.logical_scroll_top();
+                let height = list
+                    .bounds_for_item(top.item_ix)
+                    .map(|item| item.size.height);
+                let part = height.map_or(0., |height| top.offset_in_item / height.max(px(1.)));
+                point(px(0.), -ROW * (top.item_ix as f32 + part))
+            }
+        }
+    }
+
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        match self {
+            Self::Pixels(handle) => handle.set_offset(offset),
+            Self::Items(list) => list.scroll_to(ListOffset {
+                item_ix: (-offset.y / ROW) as usize,
+                offset_in_item: px(0.),
+            }),
+        }
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: SharedString,
-    handle: ScrollHandle,
+    handle: Handle,
     across: bool,
 }
 
 impl Scrollbar {
-    pub fn new(id: impl Into<SharedString>, handle: ScrollHandle) -> Self {
+    pub fn new(id: impl Into<SharedString>, handle: impl Into<Handle>) -> Self {
         Self {
             id: id.into(),
-            handle,
+            handle: handle.into(),
             across: false,
         }
     }
@@ -58,7 +112,7 @@ fn along(at: gpui::Point<Pixels>, across: bool) -> Pixels {
     if across { at.x } else { at.y }
 }
 
-fn move_to(handle: &ScrollHandle, wanted: Pixels, across: bool) {
+fn move_to(handle: &Handle, wanted: Pixels, across: bool) {
     let (now, most) = (handle.offset(), handle.max_offset());
     handle.set_offset(if across {
         point(wanted.clamp(-most.width, px(0.)), now.y)
@@ -67,11 +121,7 @@ fn move_to(handle: &ScrollHandle, wanted: Pixels, across: bool) {
     });
 }
 
-fn thumb(
-    track: Bounds<Pixels>,
-    handle: &ScrollHandle,
-    across: bool,
-) -> Option<(Bounds<Pixels>, f32)> {
+fn thumb(track: Bounds<Pixels>, handle: &Handle, across: bool) -> Option<(Bounds<Pixels>, f32)> {
     let long = |size: gpui::Size<Pixels>| if across { size.width } else { size.height };
     let (most, view) = (long(handle.max_offset()), long(track.size));
     if most <= px(1.) || view <= px(40.) {
@@ -141,7 +191,7 @@ impl RenderOnce for Sideways {
             .child(check.absolute().size_0())
             .child(Scrollbar {
                 id: format!("{}-bar", self.id).into(),
-                handle,
+                handle: handle.into(),
                 across: true,
             })
     }

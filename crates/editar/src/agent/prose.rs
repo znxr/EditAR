@@ -59,6 +59,12 @@ impl Page {
         self.0.borrow_mut().clear();
     }
 
+    pub fn place(&self, key: Key, at: usize) -> Option<gpui::Point<Pixels>> {
+        let seen = self.0.borrow();
+        let one = seen.get(&key)?;
+        one.layout.position_for_index(one.map.shown(at))
+    }
+
     pub fn spot(&self, at: gpui::Point<Pixels>) -> Option<(Spot, bool)> {
         let seen = self.0.borrow();
         let away = |bounds: &Bounds<Pixels>| {

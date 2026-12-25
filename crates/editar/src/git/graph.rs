@@ -2129,6 +2129,9 @@ impl Render for GitGraph {
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.close_details(cx)))
+            .on_action(cx.listener(|this, _: &crate::editor::Find, window, cx| {
+                this.filter.read(cx).focus(window)
+            }))
             .on_drag_move(cx.listener(|this, event, _, cx| this.resize(event, cx)))
             .bg(colors.editor)
             .child(list.when(!beside, |this| this.w_full()))

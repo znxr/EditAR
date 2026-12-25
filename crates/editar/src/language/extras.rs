@@ -93,7 +93,7 @@ impl Editor {
         let known = self.enriched.as_ref().is_some_and(|(version, range)| {
             *version == self.buffer.version && range.start <= lines.start && lines.end <= range.end
         });
-        if known || self.enriching.is_some() {
+        if known || self.enriching.is_some() || self.results.is_some() {
             return;
         }
         let hints = settings::flag("inlay_hints", cx) && self.offers("inlayHintProvider", cx);

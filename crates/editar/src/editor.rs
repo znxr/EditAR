@@ -1,9 +1,12 @@
 pub mod buffer;
 pub mod color_picker;
 pub mod editorconfig;
+pub mod excerpts;
 pub mod folds;
 pub mod ghost;
 pub mod lens;
+pub mod peek;
+pub mod shape;
 pub mod syntax;
 mod tags;
 pub mod view;
@@ -39,6 +42,7 @@ use crate::{
     settings::schema,
     tests::{Proof, Tests},
     viewer::markdown::{self, Segment},
+    viewer::preview::MarkdownView,
 };
 
 gpui::actions!(
@@ -104,6 +108,8 @@ gpui::actions!(
         Hover,
         SignatureHelp,
         GoToDefinition,
+        PeekDefinition,
+        PeekReferences,
         FindReferences,
         Rename,
         CodeActions,
@@ -181,6 +187,12 @@ pub enum EditorEvent {
         defined: Vec<Value>,
     },
     Actions(Vec<(String, Value, lsp::Provider)>),
+    Peek {
+        title: String,
+        at: usize,
+        found: Vec<Value>,
+    },
+    Unpeeked(Entity<Editor>),
     Rename(String),
     Edit(Value),
     Message(String),
@@ -300,6 +312,9 @@ pub struct Editor {
     pub form: Option<Alternate>,
     pub show_form: bool,
     pub readonly: bool,
+    pub results: Option<Vec<excerpts::Excerpt>>,
+    coloring: Option<Task<()>>,
+    pub peek: Option<peek::Peek>,
     pub suggests: bool,
     pub covered: bool,
     pub debugger: Option<Entity<Debugger>>,
@@ -338,8 +353,14 @@ impl Focusable for Editor {
 }
 
 impl Editor {
+    pub fn preview(&self) -> Option<Entity<MarkdownView>> {
+        let form = self.form.as_ref().filter(|_| self.show_form)?;
+        form.view.clone().downcast().ok()
+    }
+
     pub fn set_form(&mut self, on: bool, cx: &mut Context<Self>) {
         self.show_form = on && self.form.is_some();
+        self.search(cx);
         self.completion = None;
         self.popup = None;
         cx.emit(EditorEvent::Changed);
@@ -410,6 +431,9 @@ impl Editor {
             form: None,
             show_form: false,
             readonly: false,
+            results: None,
+            coloring: None,
+            peek: None,
             suggests: true,
             covered: false,
             lsp,
@@ -957,7 +981,8 @@ impl Editor {
                 cx,
             );
         }
-        self.reveal = Some(Reveal::Nearest);
+        let together = self.results.is_some() && self.buffer.selections.len() > 1;
+        self.reveal = (!together).then_some(Reveal::Nearest);
         self.popup_task = None;
         self.popup = self.popup.take().filter(|popup| popup.signature);
         self.marked = None;
@@ -1145,6 +1170,7 @@ impl Editor {
             lsp.update(cx, |lsp, cx| lsp.change(path, version, rope, changes, cx));
         }
         self.goals.clear();
+        self.color_results(cx);
         self.diff(Duration::from_millis(150), cx);
         self.search(cx);
         self.vim_refresh(cx);
@@ -1953,7 +1979,21 @@ impl Editor {
         self.change(edits, None, false, cx);
     }
 
+    pub fn show_text(&mut self, text: &str, hunks: Vec<Hunk>, cx: &mut Context<Self>) {
+        self.buffer.replace_all(text);
+        self.edited(cx);
+        if let Some(first) = hunks.first() {
+            let line = first.lines.start.min(self.buffer.line_count() - 1);
+            let at = Selection::caret(self.buffer.line_start(line));
+            self.select(vec![at], Reveal::Nearest, cx);
+        }
+        self.hunks = hunks;
+    }
+
     pub fn step_history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
         let changed = if redo {
             self.buffer.redo()
         } else {
@@ -2207,11 +2247,10 @@ impl Editor {
             || self.popup.take().is_some()
         {
             self.completion_task = None;
-        } else if self.find.take().is_some() {
-            window.focus(&self.focus);
-        } else {
+        } else if !self.close_find(window, cx) {
             let head = self.head();
-            if self.buffer.selections == [Selection::caret(head)] {
+            let alone = self.buffer.selections == [Selection::caret(head)];
+            if alone && !self.leave_peek(false, window, cx) {
                 cx.propagate();
             }
             self.buffer.selections = vec![Selection::caret(head)];
@@ -2344,7 +2383,14 @@ impl Editor {
     }
 
     pub fn open_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let seed = self.selected_text().filter(|text| !text.contains('\n'));
+        if self.show_form && (replacing || self.preview().is_none()) {
+            self.set_form(false, cx);
+        }
+        let seed = match self.preview() {
+            Some(view) => view.read(cx).picked_text(),
+            None => self.selected_text(),
+        }
+        .filter(|text| !text.contains('\n'));
         if self.find.is_none() {
             let query = cx.new(|cx| TextInput::new(cx).placeholder("Find").compact());
             let replacement = cx.new(|cx| TextInput::new(cx).placeholder("Replace").compact());
@@ -2387,13 +2433,32 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.find.take().is_some();
+        if open {
+            self.search(cx);
+            window.focus(&self.focus_handle(cx));
+            cx.notify();
+        }
+        open
+    }
+
     pub fn search(&mut self, cx: &mut Context<Self>) {
+        let preview = self.preview();
         let Some(find) = &mut self.find else {
+            if let Some(view) = preview {
+                view.update(cx, |view, cx| view.find(None, cx));
+            }
             return;
         };
         let query = find.query.read(cx).text().to_string();
         let pattern = pattern(&query, find.case, find.word, find.regex);
         find.invalid = pattern.is_err();
+        if let Some(view) = preview {
+            let pattern = pattern.ok().filter(|_| !query.is_empty());
+            view.update(cx, |view, cx| view.find(pattern, cx));
+            return cx.notify();
+        }
         find.matches = match pattern {
             Ok(pattern) if !query.is_empty() => pattern
                 .find_iter(&self.buffer.rope.to_string())
@@ -2407,6 +2472,10 @@ impl Editor {
     }
 
     pub fn step_match(&mut self, forward: Option<bool>, cx: &mut Context<Self>) {
+        if let Some(view) = self.preview() {
+            view.update(cx, |view, cx| view.step(forward, cx));
+            return cx.notify();
+        }
         let Some(find) = &self.find else {
             return;
         };
@@ -2994,11 +3063,29 @@ impl Editor {
                 "definition"
             },
             at,
+            false,
             cx,
         );
     }
 
-    pub fn locate_kind(&mut self, kind: &'static str, at: usize, cx: &mut Context<Self>) {
+    pub fn peek(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.results.is_some() {
+            cx.propagate();
+        } else if !self.leave_peek(false, window, cx) {
+            self.locate_kind(kind, self.head(), true, cx);
+        }
+    }
+
+    pub fn locate_kind(
+        &mut self,
+        kind: &'static str,
+        at: usize,
+        peek: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((path, range)) = self.place_of(at) {
+            return cx.emit(EditorEvent::Open(path, Some(range)));
+        }
         let references = kind == "references";
         let mut params = self.position_params(at);
         let (capability, method) = if references {
@@ -3019,6 +3106,8 @@ impl Editor {
             Vec::new()
         };
         let word = self.buffer.slice(self.buffer.word_at(at)).to_string();
+        let lsp = self.lsp.as_ref();
+        let missing = lsp.and_then(|lsp| lsp.read(cx).missing(self.buffer.lang));
         cx.spawn(async move |this, cx| {
             let mut answers = [Vec::new(), Vec::new()];
             for (all, requests) in answers.iter_mut().zip([requests, origins]) {
@@ -3033,9 +3122,16 @@ impl Editor {
             let [found, defined] = answers;
             this.update(cx, |_, cx| {
                 if found.is_empty() {
-                    cx.emit(EditorEvent::Message(format!(
-                        "No {kind} found for “{word}”"
-                    )));
+                    cx.emit(EditorEvent::Message(match missing {
+                        Some(def) => {
+                            format!("To find this, install {} from the status bar", def.name)
+                        }
+                        None => format!("No {kind} found for “{word}”"),
+                    }));
+                } else if peek {
+                    let to = if references { "to" } else { "of" };
+                    let title = format!("{}{} {to} {word}", kind[..1].to_uppercase(), &kind[1..]);
+                    cx.emit(EditorEvent::Peek { title, at, found });
                 } else if found.len() == 1 && !references {
                     if let Some((path, range)) = location(&found[0]) {
                         cx.emit(EditorEvent::Open(path, Some(range)));

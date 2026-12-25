@@ -60,11 +60,9 @@ pub fn test_menu(
     group: String,
     name: String,
 ) -> ContextMenu {
-    let (run, debug) = (tests.clone(), tests.clone());
-    let (one, two) = (
-        (path.to_path_buf(), group.clone(), name.clone()),
-        (path.to_path_buf(), group, name),
-    );
+    let (run, debug, hunt) = (tests.clone(), tests.clone(), tests.clone());
+    let one = (path.to_path_buf(), group, name);
+    let (two, three) = (one.clone(), one.clone());
     menu.entry("Run this test", Some(IconName::Play), move |_, cx| {
         let (path, group, name) = one.clone();
         run.update(cx, |tests, cx| {
@@ -75,6 +73,14 @@ pub fn test_menu(
         let (path, group, name) = &two;
         debug.update(cx, |tests, cx| tests.launch(path, group, name, cx))
     })
+    .entry(
+        "When did it break?",
+        Some(IconName::History),
+        move |_, cx| {
+            let (path, group, name) = &three;
+            hunt.update(cx, |tests, cx| tests.hunt(path, group, name, cx))
+        },
+    )
 }
 
 impl Tests {

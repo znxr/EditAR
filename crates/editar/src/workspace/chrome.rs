@@ -80,7 +80,7 @@ pub(super) fn copilot_menu(position: gpui::Point<Pixels>, window: &mut Window, c
         }
         menu.entry("Settings", Some(IconName::Settings), |window, cx| {
             act(window, cx, |this, window, cx| {
-                this.show_settings(Section::Agent, window, cx)
+                this.show_page(Section::Agent, 2, window, cx)
             })
         })
     });
@@ -158,28 +158,32 @@ impl Workspace {
             .cloned()
             .collect();
         let places = self.project_runs.clone();
-        let total = mine.len() + places.iter().map(|(_, all)| all.len()).sum::<usize>();
+        let yours = self.assigned.clone();
+        let total =
+            yours.len() + mine.len() + places.iter().map(|(_, all)| all.len()).sum::<usize>();
         if total == 0 {
             return None;
         }
-        let shown = [run.is_some(), build.is_some(), debug.is_some()]
-            .into_iter()
-            .filter(|on| *on)
-            .count();
         let root = self.root.clone();
-        let more = (total > shown).then(|| {
+        let more = {
             IconButton::new("file-runs", IconName::ChevronDown)
                 .icon_color(Color::IconMuted)
                 .tooltip("Everything that can run here")
                 .on_click(move |event, window, cx| {
-                    let (mine, places, root) = (mine.clone(), places.clone(), root.clone());
+                    let (yours, mine, places, root) =
+                        (yours.clone(), mine.clone(), places.clone(), root.clone());
                     ui::deploy_context_menu(event.position(), window, cx, move |menu, _, _| {
+                        let menu = if yours.is_empty() {
+                            menu
+                        } else {
+                            actions::add_plainly(menu.header("Yours"), &yours)
+                        };
                         let menu = if mine.is_empty() {
                             menu
                         } else {
                             actions::add_plainly(menu.header("This file"), &mine)
                         };
-                        places.iter().fold(menu, |menu, (place, all)| {
+                        let menu = places.iter().fold(menu, |menu, (place, all)| {
                             let name = root
                                 .as_deref()
                                 .and_then(|root| place.strip_prefix(root).ok())
@@ -188,15 +192,20 @@ impl Workspace {
                                     rest.to_string_lossy().into_owned()
                                 });
                             actions::add_plainly(menu.header(name), all)
-                        })
+                        });
+                        menu.entry(
+                            "Change what Run does…",
+                            Some(IconName::Settings),
+                            |window, cx| window.dispatch_action(Box::new(ChangeRun), cx),
+                        )
                     })
                 })
-        });
+        };
         Some(
             h_flex()
                 .gap_0p5()
                 .children(run)
-                .children(more)
+                .child(more)
                 .children(build)
                 .children(debug)
                 .child(separator)

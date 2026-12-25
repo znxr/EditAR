@@ -589,6 +589,29 @@ pub fn order(unit: &Unit, picks: &[Pick], report: &Path, cover: Option<&Path>) -
     Order { command, env }
 }
 
+pub fn plainly(unit: &Unit, path: &Path, test: &Found) -> String {
+    let pick = Pick {
+        path,
+        tests: vec![test],
+    };
+    let report = Path::new("editar-report");
+    let extra = [
+        "--log-junit",
+        "--reporter=json",
+        "--json",
+        "-json",
+        "--testLocationInResults",
+        "--test-reporter=junit",
+    ];
+    let dir = unit.dir.to_string_lossy();
+    let parts = order(unit, &[pick], report, None).command;
+    let parts = parts
+        .iter()
+        .filter(|part| !part.contains("editar-report") && !extra.contains(&part.as_str()))
+        .map(|part| crate::actions::quote(&part.replace(dir.as_ref(), ".")));
+    parts.collect::<Vec<_>>().join(" ")
+}
+
 pub fn missing_coverage(unit: &Unit) -> Option<&'static str> {
     let has = |name: &str| {
         unit.dir
