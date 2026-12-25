@@ -145,7 +145,7 @@ def mouse(kind, x, y):
 def drag_window(when, down=14, way=1):
     left, top = place()
     x, y = left + (160 if MAC else 110), top + down
-    for kind, by in [("move", -4), ("move", 0), ("down", 0), *(("drag", 4 * step) for step in range(1, 11)), ("up", 40)]:
+    for kind, by in [("move", -4), ("move", 0), ("down", 0), *(("drag", 12 * step) for step in range(1, 11)), ("up", 120)]:
         mouse(kind, x + by * way, y + by * way)
         time.sleep(0.1)
     time.sleep(1)
