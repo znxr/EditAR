@@ -69,7 +69,10 @@ and see every value next to the code.
 
 **Git.** Stage a file or a single change, commit, switch branches, stash, and browse a graph
 of the whole history. Blame, file history and comparison with any branch are one shortcut
-away. Create and review GitHub pull requests, and read why a check failed.
+away. Create and review GitHub pull requests, and read why a check failed. Watch a file change
+over time, and bring back what was lost:
+
+![Going back through the commits of a file until a deleted function appears, and bringing it back](docs/images/film.webp)
 
 **Tickets.** GitHub Issues, Jira and Trello in one panel, by sprint, status or person, with
 filters. Create a ticket, start its branch, see its pull requests, change who does it, and
