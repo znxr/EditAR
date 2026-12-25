@@ -142,16 +142,16 @@ def mouse(kind, x, y):
     screen.CGEventPost(0, screen.CGEventCreateMouseEvent(None, {"move": 5, "down": 1, "drag": 6, "up": 2}[kind], Point(x, y), 0))
 
 
-def drag_window(when, down=14):
+def drag_window(when, down=14, way=1):
     left, top = place()
-    x, y = left + 160, top + down
+    x, y = left + (160 if MAC else 110), top + down
     for kind, by in [("move", -4), ("move", 0), ("down", 0), *(("drag", 4 * step) for step in range(1, 11)), ("up", 40)]:
-        mouse(kind, x + by, y + by)
+        mouse(kind, x + by * way, y + by * way)
         time.sleep(0.1)
     time.sleep(1)
     now = place()
     print(f"the window went from {left}, {top} to {now[0]}, {now[1]}", flush=True)
-    check(f"the window moves by its title bar {when}", now[0] > left + 10 and now[1] > top + 10)
+    check(f"the window moves by its title bar {when}", (now[0] - left) * way > 10 and (now[1] - top) * way > 10)
 
 
 def start(folder, fresh=True, **more):
@@ -670,7 +670,7 @@ def notes():
     save("keep/plain.txt", "One line\n")
     start(folder)
     drag_window("in a project")
-    drag_window("near its lower edge", 34)
+    drag_window("near its lower edge", 34, -1)
     shot("notes-1-moved")
     open_file("plain.txt")
     write("Mine ")
