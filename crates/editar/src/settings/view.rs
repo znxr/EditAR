@@ -963,6 +963,12 @@ impl SettingsView {
                         "Looks up commit emails on GitHub, only for repositories hosted there.",
                         cx,
                     ),
+                    row(
+                        &["inner_repos"],
+                        "Repositories in subfolders",
+                        "How many levels down to look for them. 0 turns it off.",
+                        number("inner_repos", vec![0, 1, 2, 3, 4], "", cx),
+                    ),
                     toggle(
                         &["git_tree"],
                         "Changes as a tree",
@@ -1633,7 +1639,9 @@ impl SettingsView {
 
     fn memory_rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
         let idle = number("idle_servers", vec![0, 5, 10, 30, 60], " min", cx);
+        let live = number("live_projects", vec![1, 2, 3, 5, 10], "", cx);
         vec![
+            Row { keys: &["live_projects", "memory"], label: "Projects with servers running".into(), detail: "When a folder holds many projects, only the last ones you used keep their language servers. The rest start again when you go back.".into(), control: live, stacked: false },
             Row { keys: &["idle_servers", "memory"], label: "Stop servers you are not using".into(), detail: "After closing the last file of their language. They start again on their own. 0 keeps them running.".into(), control: idle, stacked: false },
             Row {
                 keys: &["idle_background", "memory"],

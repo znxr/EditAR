@@ -10,6 +10,7 @@ use crate::{StyledExt, h_flex, rems_from_px};
 #[derive(IntoElement)]
 pub struct SectionHeader {
     title: SharedString,
+    lead: Option<AnyElement>,
     actions: SmallVec<[AnyElement; 3]>,
 }
 
@@ -17,8 +18,14 @@ impl SectionHeader {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            lead: None,
             actions: SmallVec::new(),
         }
+    }
+
+    pub fn lead(mut self, lead: Option<impl IntoElement>) -> Self {
+        self.lead = lead.map(IntoElement::into_any_element);
+        self
     }
 
     pub fn action(mut self, action: impl IntoElement) -> Self {
@@ -38,15 +45,16 @@ impl RenderOnce for SectionHeader {
             .pr_1p5()
             .gap_3()
             .justify_between()
-            .child(
+            .child(self.lead.unwrap_or_else(|| {
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(rems_from_px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.text_muted)
-                    .ellipsis(self.title),
-            )
+                    .ellipsis(self.title)
+                    .into_any_element()
+            }))
             .child(h_flex().flex_none().gap_0p5().children(self.actions))
     }
 }

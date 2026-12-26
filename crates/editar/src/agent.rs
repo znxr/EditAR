@@ -392,10 +392,10 @@ impl AgentPanel {
                     .map(|(ix, _)| ix)
                     .collect()
             };
-            let items = found.into_iter().map(|ix| {
-                let path = &files[ix];
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                (name.to_string(), folder.to_string())
+            let items = found.into_iter().filter_map(|ix| {
+                let path = files.get(ix)?;
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
+                Some((name.to_string(), folder.to_string()))
             });
             Some(Choices {
                 kind: Picking::File,
@@ -492,7 +492,7 @@ impl AgentPanel {
         self.prompt(text, cx);
     }
 
-    fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -863,7 +863,13 @@ impl AgentPanel {
         .detach();
     }
 
-    fn resume(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn chats(&self) -> Vec<(String, SharedString, String)> {
+        let past = self.past.iter();
+        past.map(|one| (one.id.clone(), one.title.clone(), one.updated.clone()))
+            .collect()
+    }
+
+    pub fn resume(&mut self, id: String, cx: &mut Context<Self>) {
         if self.phase == Phase::Working {
             self.stop(cx);
         }
@@ -1159,6 +1165,16 @@ impl AgentPanel {
     }
 
     fn prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        let command = is_command(&text);
+        let fresh = ["/clear", "/new", "/reset"].contains(&text.trim());
+        if fresh
+            && !self
+                .commands
+                .iter()
+                .any(|(name, _)| *name == text.trim()[1..])
+        {
+            return self.new_chat(cx);
+        }
         let mut prompt = if text.is_empty() {
             Vec::new()
         } else {
@@ -1173,7 +1189,7 @@ impl AgentPanel {
         };
         if let Some((path, selection, (first, last))) =
             self.active.clone().filter(|(path, selection, _)| {
-                self.use_active && (selection.is_some() || !self.files.contains(path))
+                self.use_active && !command && (selection.is_some() || !self.files.contains(path))
             })
         {
             match selection {
@@ -1197,6 +1213,9 @@ impl AgentPanel {
         for path in std::mem::take(&mut self.files) {
             labels.push(name(&path).into());
             prompt.push(json!({ "type": "resource_link", "uri": uri(&path), "name": name(&path) }));
+        }
+        if command {
+            prompt.rotate_left(1);
         }
         self.queued.push((text, labels, prompt));
         match self.phase {
@@ -1343,7 +1362,7 @@ impl AgentPanel {
         .detach();
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.queued.clear();
         for ix in 0..self.entries.len() {
             self.answer(ix, None, cx);
@@ -1610,6 +1629,9 @@ impl AgentPanel {
             }
             if let Some(kind) = call["kind"].as_str() {
                 tool.kind = kind.into();
+            }
+            if call["_meta"]["claudeCode"]["toolName"] == "compact" {
+                tool.title = compacted(call).into();
             }
             if let Some(status) = call["status"].as_str() {
                 tool.status = status.into();
@@ -3600,6 +3622,7 @@ fn render_tool(
                                         let (path, target) =
                                             (path.clone(), line.map(|line| Target::Line(line, 1)));
                                         act(window, cx, move |workspace, window, cx| {
+                                            workspace.leave_chat(cx);
                                             workspace.open(path, target, window, cx)
                                         });
                                     }),
@@ -3758,7 +3781,35 @@ fn render_part(part: &Value, weave: &mut Weave, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn is_picture(path: &Path) -> bool {
+fn is_command(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| text[1..].starts_with(name) && !name.contains('/'))
+}
+
+fn compacted(call: &Value) -> String {
+    let facts = &call["rawOutput"];
+    let how = if facts["trigger"] == "automatic" {
+        " on its own"
+    } else {
+        ""
+    };
+    if let Some((from, to)) = facts["preTokens"]
+        .as_u64()
+        .zip(facts["postTokens"].as_u64())
+    {
+        let [from, to] = [from, to].map(|tokens| tokens.div_ceil(1000));
+        return format!("Conversation compacted{how}, from {from}k to {to}k tokens");
+    }
+    match call["status"].as_str() {
+        Some("completed") => "Conversation compacted",
+        Some("failed") => "The conversation could not be compacted",
+        _ => "Compacting the conversation…",
+    }
+    .into()
+}
+
+pub fn is_picture(path: &Path) -> bool {
     path.extension()
         .and_then(|end| end.to_str())
         .is_some_and(|end| {
@@ -3912,8 +3963,24 @@ impl Render for AgentPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_trust, inside, is_limit};
+    use super::{asks_trust, compacted, inside, is_command, is_limit};
     use std::path::Path;
+
+    #[test]
+    fn commands_are_told_from_paths() {
+        assert!(is_command("/compact") && is_command("/mcp:docs:find two words"));
+        assert!(!is_command("/home/me/a.rs is broken") && !is_command("/ compact"));
+        assert!(!is_command("look at /compact") && !is_command("/"));
+    }
+
+    #[test]
+    fn compacting_says_what_it_did() {
+        let call = serde_json::json!({ "status": "completed", "rawOutput": { "trigger": "automatic", "preTokens": 812_400, "postTokens": 31_000 } });
+        assert_eq!(
+            compacted(&call),
+            "Conversation compacted on its own, from 813k to 31k tokens"
+        );
+    }
 
     #[test]
     fn limits_are_not_failures() {

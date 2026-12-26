@@ -377,6 +377,17 @@ fn simple(
         "explorer.autoReveal" => unless("explorer_reveal", &[]),
         "chat.disableAIFeatures" => Some(vec![("ai", json!(!value.as_bool()?))]),
         "scm.defaultViewMode" => Some(vec![("git_tree", json!(value == "tree"))]),
+        "git.autoRepositoryDetection" => (value == false || value == "openEditors")
+            .then(|| vec![("inner_repos", json!(0))])
+            .or(Some(Vec::new())),
+        "git.repositoryScanMaxDepth" => {
+            let off = all
+                .get("git.autoRepositoryDetection")
+                .is_some_and(|on| on == false);
+            let depth = value.as_i64()?;
+            let depth = if depth < 0 { 4 } else { depth.min(4) };
+            Some(vec![("inner_repos", json!(if off { 0 } else { depth }))])
+        }
         "git.autofetch" => {
             let minutes = all
                 .get("git.autofetchPeriod")

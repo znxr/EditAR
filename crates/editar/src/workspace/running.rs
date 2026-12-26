@@ -25,7 +25,7 @@ impl Workspace {
     pub(super) fn run_now(&mut self, custom: Custom, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.active_editor();
         let path = self.active_path(cx);
-        let root = self.root.as_deref().map(Path::to_path_buf);
+        let root = self.near_root().map(|root| root.to_path_buf());
         let selection = editor
             .as_ref()
             .and_then(|editor| editor.read(cx).selected_text());
@@ -291,7 +291,10 @@ impl Workspace {
             .and(self.active_actions(cx))
             .unwrap_or_default();
         self.runs = (path.clone(), Rc::new(found));
-        let Some(root) = self.root.clone() else {
+        let near = self
+            .near_root()
+            .filter(|root| path.as_ref().is_none_or(|path| path.starts_with(root)));
+        let Some(root) = near.or(self.root.clone()) else {
             self.project_runs = Rc::default();
             return;
         };
@@ -341,7 +344,7 @@ impl Workspace {
                 }
             });
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.near_root() else {
             return self.start(Wanted::Debug, window, cx);
         };
         let mut names = debug::names(&root);
@@ -572,7 +575,7 @@ impl Workspace {
             ),
             [(_, action)] => self.run_file(action, window, cx),
             _ => {
-                let root = self.root.clone();
+                let root = self.near_root();
                 let entries = found.into_iter().map(|(place, action)| {
                     let name = root
                         .as_deref()

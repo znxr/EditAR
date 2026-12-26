@@ -280,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           printf 'Release candidate of EditAR %s, to try it before everyone gets it. It updates itself to %s when that version comes out.\n\n' "$SECTION" "$SECTION" > notes.md
-          awk -v v="$SECTION" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md >> notes.md
+          awk -v v="$SECTION" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md | sed 's/Thanks to @/Thanks to /g' >> notes.md
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --prerelease --latest=false --title "EditAR $VERSION" --notes-file notes.md
 

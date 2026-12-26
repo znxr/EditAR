@@ -96,6 +96,7 @@ git_dates|Relative;Absolute|Dates in the Git graph.
 git_auto_fetch||Minutes between automatic fetches. 0 turns it off.
 git_fetch_all||Fetch from every remote, not only origin.
 git_fetch_prune||Forget remote branches that no longer exist.
+inner_repos||Levels of subfolders where Git repositories are looked for. 0 turns it off.
 git_tree||Group changed files by folder.
 commit_style|Like this repository;Conventional;Plain|Style of the commit messages the agent writes.
 commit_details||Add details below the title of those messages.
@@ -127,6 +128,7 @@ tickets||Services with your tickets: github, jira, trello.
 servers||Language servers that are off.
 keymap||Shortcuts you changed.
 keymap_base|EditAR;VS Code;JetBrains;Zed|Shortcuts to start from.
+live_projects||Projects inside the open folder that keep their language servers running.
 idle_servers||Minutes before stopping a server without open files. 0 keeps them.
 idle_background||Also stop servers when EditAR is in the background.
 projects||Settings for one project only: its folder and any setting.

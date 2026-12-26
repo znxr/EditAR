@@ -24,6 +24,7 @@ pub struct ListItem {
     end: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     selected: bool,
+    list: Option<gpui::FocusHandle>,
     height: Option<Rems>,
     skip: bool,
     on_click: Option<ClickHandler>,
@@ -40,6 +41,7 @@ impl ListItem {
             end: None,
             children: SmallVec::new(),
             selected: false,
+            list: None,
             height: None,
             skip: false,
             on_click: None,
@@ -90,6 +92,11 @@ impl ListItem {
         self
     }
 
+    pub fn in_list(mut self, focus: &gpui::FocusHandle) -> Self {
+        self.list = Some(focus.clone());
+        self
+    }
+
     pub fn context_menu(
         mut self,
         builder: impl Fn(ContextMenu, &mut Window, &mut Context<ContextMenu>) -> ContextMenu + 'static,
@@ -115,6 +122,14 @@ impl RenderOnce for ListItem {
                 cx,
             )
         });
+        let owner = if self.selected { self.list } else { None };
+        let owner = owner.or_else(|| {
+            let focused = stop.as_ref().is_some_and(|stop| stop.focused);
+            window.focused(cx).filter(|_| focused)
+        });
+        let spot = owner
+            .zip(self.context_menu.clone())
+            .map(|(owner, menu)| crate::menu_spot(&owner, menu));
         let height = self.height.unwrap_or_else(|| list_row_height(cx));
         let colors = cx.theme().colors;
         let disclosure = match self.toggle {
@@ -170,6 +185,7 @@ impl RenderOnce for ListItem {
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
+            .children(spot)
             .when_some(stop, |this, stop| stop.ring(this, gpui::px(0.), cx))
             .when_some(self.context_menu, |this, builder| {
                 this.context_menu(move |menu, window, cx| builder(menu, window, cx))

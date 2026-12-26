@@ -10,9 +10,10 @@ pub mod vscode;
 
 use std::{
     cell::Cell,
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::Ordering::Relaxed,
+    sync::{LazyLock, RwLock, atomic::Ordering::Relaxed},
 };
 
 use gpui::{App, Global, px};
@@ -27,6 +28,14 @@ pub struct Settings {
 }
 
 impl Global for Settings {}
+
+static ADOPTED: LazyLock<RwLock<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
+
+pub fn lend(inner: &Path, outer: &Path) {
+    if let Ok(mut all) = ADOPTED.write() {
+        all.insert(inner.into(), outer.into());
+    }
+}
 
 impl Settings {
     fn new(user: Value) -> Self {
@@ -52,11 +61,13 @@ impl Settings {
     }
 
     fn of(&self, root: Option<&Path>) -> Option<usize> {
-        root.and_then(|root| {
+        let named = |root: &Path| {
             self.projects
                 .iter()
                 .position(|(path, _)| Path::new(path) == root)
-        })
+        };
+        let root = root.filter(|_| !self.projects.is_empty())?;
+        named(root).or_else(|| named(ADOPTED.read().ok()?.get(root)?))
     }
 
     fn current(&self) -> &Value {
@@ -254,6 +265,7 @@ pub fn defaults() -> Value {
         "git_fetch_all": true,
         "git_fetch_prune": true,
         "git_tree": false,
+        "inner_repos": 2,
         "commit_style": "Like this repository",
         "commit_details": false,
         "commit_language": "Automatic",
@@ -285,6 +297,7 @@ pub fn defaults() -> Value {
         "keymap": [],
         "keymap_base": "EditAR",
         "idle_servers": 10,
+        "live_projects": 3,
         "idle_background": false,
         "projects": {},
         "languages": {},

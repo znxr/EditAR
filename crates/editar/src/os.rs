@@ -105,6 +105,40 @@ fn outcome(output: std::io::Result<std::process::Output>) -> Result<(), String> 
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn free_memory() -> Option<f32> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let of = |name: &str| -> Option<f32> {
+        let line = text.lines().find_map(|line| line.strip_prefix(name))?;
+        line.split_whitespace().next()?.parse().ok()
+    };
+    Some(of("MemAvailable:")? / of("MemTotal:")?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn free_memory() -> Option<f32> {
+    let (mut level, mut size) = (0i32, std::mem::size_of::<i32>());
+    let done = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_level".as_ptr(),
+            (&raw mut level).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (done == 0).then_some(level as f32 / 100.)
+}
+
+#[cfg(windows)]
+pub fn free_memory() -> Option<f32> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut now: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    now.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let done = unsafe { GlobalMemoryStatusEx(&mut now) };
+    (done != 0).then_some(1. - now.dwMemoryLoad as f32 / 100.)
+}
+
 #[cfg(target_os = "macos")]
 pub fn trash(path: &Path) -> Result<(), String> {
     let own = Path::new("/usr/bin/trash");

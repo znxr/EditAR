@@ -13,7 +13,7 @@ use gpui::{
     canvas, img, point, size,
 };
 use serde_json::json;
-use ui::{EmptyState, prelude::*};
+use ui::{ContextMenu, EmptyState, prelude::*};
 
 use crate::{settings, viewer::figures};
 
@@ -312,10 +312,71 @@ fn proportions(path: &Path) -> Option<(f32, f32)> {
     })
 }
 
+fn show(path: PathBuf, window: &mut Window, cx: &mut App) {
+    crate::workspace::act(window, cx, move |workspace, window, cx| {
+        workspace.show_file(path, window, cx)
+    });
+}
+
+fn picture_menu(menu: ContextMenu, path: &Path) -> ContextMenu {
+    let [open, outside, folder, image, copied] = std::array::from_fn(|_| path.to_path_buf());
+    let menu = menu.entry("Open", Some(IconName::Eye), move |window, cx| {
+        show(open.clone(), window, cx)
+    });
+    let menu = if crate::agent::is_picture(path) {
+        menu.entry(
+            "Open with the default app",
+            Some(IconName::ExternalLink),
+            move |_, cx| cx.open_url(&crate::language::lsp::uri(&outside)),
+        )
+    } else {
+        menu
+    };
+    menu.entry(
+        "Show in the file manager",
+        Some(IconName::FolderOpen),
+        move |_, _| crate::os::reveal(&folder),
+    )
+    .separator()
+    .entry("Copy image", Some(IconName::Copy), move |_, cx| {
+        let path = image.clone();
+        let work = cx.background_spawn(async move { png(&read(&path).ok()?.content) });
+        cx.spawn(async move |cx| {
+            if let Some(bytes) = work.await {
+                cx.update(|cx| copy_png(bytes, cx)).ok();
+            }
+        })
+        .detach();
+    })
+    .entry("Copy path", Some(IconName::Copy), move |_, cx| {
+        crate::actions::copy(copied.to_string_lossy().into_owned(), cx)
+    })
+}
+
+fn png(content: &Content) -> Option<Vec<u8>> {
+    let image = match content {
+        Content::Pixels(image) => image.as_ref().clone(),
+        Content::Vector(tree) => figures::pixels(tree, 2.)?,
+        Content::Moving(_) => return None,
+    };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .ok()
+        .map(|_| bytes.into_inner())
+}
+
+fn copy_png(bytes: Vec<u8>, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        bytes,
+    )));
+}
+
 pub fn thumbnail(id: impl Into<ElementId>, path: PathBuf, cx: &App) -> AnyElement {
     let size = proportions(&path);
     let colors = cx.theme().colors;
-    let shown = path.clone();
+    let (shown, held) = (path.clone(), path.clone());
     let source = move |window: &mut Window, cx: &mut App| {
         let changed = std::fs::metadata(&shown)
             .and_then(|data| data.modified())
@@ -343,13 +404,8 @@ pub fn thumbnail(id: impl Into<ElementId>, path: PathBuf, cx: &App) -> AnyElemen
                 .bg(colors.code_block)
                 .cursor_pointer()
                 .hover(|style| style.border_color(colors.accent))
-                .tooltip(ui::Tooltip::text("Open the image"))
-                .on_click(move |_, window, cx| {
-                    let path = path.clone();
-                    crate::workspace::act(window, cx, move |workspace, window, cx| {
-                        workspace.open(path, None, window, cx)
-                    });
-                })
+                .context_menu(move |menu, _, _| picture_menu(menu, &held))
+                .on_click(move |_, window, cx| show(path.clone(), window, cx))
                 .map(|this| match size {
                     Some((width, height)) => {
                         let mut shown = this
@@ -890,17 +946,8 @@ impl ImageView {
         let Some(Ok(picture)) = &self.picture else {
             return;
         };
-        let image = match &picture.content {
-            Content::Pixels(image) => Some(image.as_ref().clone()),
-            Content::Vector(tree) => figures::pixels(tree, 2.),
-            Content::Moving(_) => None,
-        };
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        if image.is_some_and(|image| image.write_to(&mut bytes, image::ImageFormat::Png).is_ok()) {
-            cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                bytes.into_inner(),
-            )));
+        if let Some(bytes) = png(&picture.content) {
+            copy_png(bytes, cx);
         }
     }
 }

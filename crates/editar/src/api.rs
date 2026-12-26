@@ -1729,6 +1729,7 @@ impl ApiPanel {
                     .depth(depth)
                     .toggle(Some(open))
                     .selected(self.cursor == Some(ix) && self.selected.is_empty())
+                    .in_list(&self.focus)
                     .start_slot(
                         h_flex()
                             .gap_2()
@@ -1830,6 +1831,7 @@ impl ApiPanel {
             .skip_focus()
             .depth(depth)
             .selected(self.selected.contains(&id))
+            .in_list(&self.focus)
             .start_slot(
                 h_flex()
                     .gap_2()

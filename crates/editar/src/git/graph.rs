@@ -835,6 +835,15 @@ impl GitGraph {
                     this.select(hash.clone(), cx);
                 }
             }))
+            .when(selected, |this| {
+                let (commit, git) = (menu_commit.clone(), git.clone());
+                let menu = Rc::new(
+                    move |menu: ContextMenu, _: &mut Window, _: &mut Context<ContextMenu>| {
+                        commit_menu(menu, &commit, &git)
+                    },
+                );
+                this.child(ui::menu_spot(&self.focus, menu))
+            })
             .context_menu(move |menu, _, _| commit_menu(menu, &menu_commit, &git))
             .when(own && !selected, |this| {
                 this.bg(colors.accent.opacity(0.06))

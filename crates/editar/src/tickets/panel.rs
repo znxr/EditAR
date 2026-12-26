@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use gpui::{ClipboardItem, FocusHandle, Focusable, ScrollHandle, Subscription, WeakEntity};
 use serde_json::json;
 use ui::{
-    ContextMenuExt, ContextMenuItem, EmptyState, ListItem, SectionHeader,
+    ContextMenuItem, EmptyState, ListItem, SectionHeader,
     menu::{Cancel, Confirm, SelectNext, SelectPrevious},
     prelude::*,
 };
@@ -681,7 +681,7 @@ impl TicketsPanel {
             2 => Color::Success,
             _ => Color::Muted,
         };
-        let row = ListItem::new(SharedString::from(format!("ticket-{}", ticket.id)))
+        ListItem::new(SharedString::from(format!("ticket-{}", ticket.id)))
             .skip_focus()
             .height(rems_from_px(46.))
             .start_slot(
@@ -690,6 +690,7 @@ impl TicketsPanel {
                     .color(ticket.source.color()),
             )
             .selected(self.selected.as_ref() == Some(&ticket.id))
+            .in_list(&self.focus)
             .child(
                 v_flex()
                     .flex_1()
@@ -730,9 +731,7 @@ impl TicketsPanel {
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus);
                 this.open(own.clone(), window, cx)
-            }));
-        div()
-            .child(row)
+            }))
             .context_menu(move |mut entries, _, _| {
                 let (weak, ticket) = (weak.clone(), menu.clone());
                 entries = entries.entry("Open", None, move |window, cx| {

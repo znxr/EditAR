@@ -2508,136 +2508,7 @@ impl Render for Editor {
                         }
                         this.popup = None;
                     });
-                    let editor = editor.read(cx);
-                    let selected = editor.selected_text().is_some();
-                    let word = selected || !editor.buffer.word_at(editor.head()).is_empty();
-                    let can = |capability: &str| word && editor.offers(capability, cx);
-                    let (definition, references, rename, fixes) = (
-                        can("definitionProvider"),
-                        can("referencesProvider"),
-                        can("renameProvider"),
-                        editor.offers("codeActionProvider", cx),
-                    );
-                    let conflicted = at_caret(&editor.buffer, &editor.conflicts).is_some();
-                    let (writable, changed, formatters) = (
-                        !editor.readonly,
-                        editor.on_change(),
-                        editor.formatters(cx).len(),
-                    );
-                    let line = editor.buffer.line_of(editor.head());
-                    let folds = (0..editor.buffer.line_count().min(5000))
-                        .any(|line| folds::foldable(&editor.buffer.rope, line));
-                    let foldable =
-                        folds::foldable(&editor.buffer.rope, line) || editor.is_folded(line);
-                    let found = window
-                        .root::<crate::workspace::Workspace>()
-                        .flatten()
-                        .and_then(|workspace| workspace.read(cx).active_actions(cx))
-                        .filter(|found| !found.is_empty());
-                    let mut menu = menu;
-                    if definition {
-                        menu = menu.action(
-                            "Go to definition",
-                            Some(IconName::ArrowUpRight),
-                            Box::new(GoToDefinition),
-                        );
-                        menu = menu.action(
-                            "Peek definition",
-                            Some(IconName::Eye),
-                            Box::new(PeekDefinition),
-                        );
-                    }
-                    if references {
-                        menu = menu.action(
-                            "Find references",
-                            Some(IconName::ListTree),
-                            Box::new(FindReferences),
-                        );
-                    }
-                    if rename && writable {
-                        menu =
-                            menu.action("Rename symbol", Some(IconName::Pencil), Box::new(Rename));
-                    }
-                    if fixes && writable {
-                        menu = menu.action(
-                            "Code actions",
-                            Some(IconName::Lightbulb),
-                            Box::new(CodeActions),
-                        );
-                    }
-                    if definition || references || rename || fixes {
-                        menu = menu.separator();
-                    }
-                    if writable && selected {
-                        menu = menu.action("Cut", None, Box::new(Cut));
-                    }
-                    menu = menu.action(
-                        if selected { "Copy" } else { "Copy line" },
-                        Some(IconName::Copy),
-                        Box::new(Copy),
-                    );
-                    if writable {
-                        menu = menu.action("Paste", None, Box::new(Paste));
-                    }
-                    menu = menu.separator();
-                    if settings::flag("ai", cx) {
-                        menu = menu.action(
-                            "Ask agent",
-                            Some(IconName::Sparkles),
-                            Box::new(crate::workspace::AskAgent),
-                        );
-                    }
-                    if writable && formatters > 0 {
-                        menu = menu.action("Format", Some(IconName::Wand), Box::new(Format));
-                    }
-                    if writable && formatters > 1 {
-                        menu =
-                            menu.action("Format with…", Some(IconName::Wand), Box::new(FormatWith));
-                    }
-                    if writable && conflicted {
-                        menu = menu
-                            .action("Keep current", None, Box::new(KeepCurrent))
-                            .action("Keep incoming", None, Box::new(KeepIncoming))
-                            .action("Keep both", None, Box::new(KeepBoth))
-                            .separator();
-                    }
-                    if writable && changed {
-                        menu = menu.action(
-                            "Stage this change",
-                            Some(IconName::Plus),
-                            Box::new(StageChange),
-                        );
-                        menu = menu.action(
-                            "Revert change",
-                            Some(IconName::RotateCcw),
-                            Box::new(RevertChange),
-                        );
-                    }
-                    if folds {
-                        menu = menu.submenu("Fold", Some(IconName::ListTree), move |menu, _, _| {
-                            let menu = if foldable {
-                                menu.action("Fold here", None, Box::new(Fold))
-                                    .action("Unfold here", None, Box::new(Unfold))
-                                    .separator()
-                            } else {
-                                menu
-                            };
-                            menu.action("Fold all", None, Box::new(FoldAll))
-                                .action("Unfold all", None, Box::new(UnfoldAll))
-                                .separator()
-                                .action("Fold level 1", None, Box::new(FoldLevel1))
-                                .action("Fold level 2", None, Box::new(FoldLevel2))
-                                .action("Fold level 3", None, Box::new(FoldLevel3))
-                        });
-                    }
-                    match found {
-                        Some(found) => menu.submenu(
-                            "This file",
-                            Some(IconName::FileCode),
-                            move |menu, _, _| crate::actions::add_to_menu(menu, &found),
-                        ),
-                        None => menu,
-                    }
+                    code_menu(&editor, menu, window, cx)
                 }
             });
         let root = div()
@@ -2769,6 +2640,139 @@ impl Render for Editor {
         .children(self.render_completion(window, cx))
         .children(self.render_find(cx))
         .children(self.render_vim(self.focus.is_focused(window), cx))
+    }
+}
+
+pub fn code_menu(
+    editor: &Entity<Editor>,
+    menu: ContextMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContextMenu {
+    let editor = editor.read(cx);
+    let selected = editor.selected_text().is_some();
+    let word = selected || !editor.buffer.word_at(editor.head()).is_empty();
+    let can = |capability: &str| word && editor.offers(capability, cx);
+    let (definition, references, rename, fixes) = (
+        can("definitionProvider"),
+        can("referencesProvider"),
+        can("renameProvider"),
+        editor.offers("codeActionProvider", cx),
+    );
+    let conflicted = at_caret(&editor.buffer, &editor.conflicts).is_some();
+    let (writable, changed, formatters) = (
+        !editor.readonly,
+        editor.on_change(),
+        editor.formatters(cx).len(),
+    );
+    let line = editor.buffer.line_of(editor.head());
+    let folds = (0..editor.buffer.line_count().min(5000))
+        .any(|line| folds::foldable(&editor.buffer.rope, line));
+    let foldable = folds::foldable(&editor.buffer.rope, line) || editor.is_folded(line);
+    let found = window
+        .root::<crate::workspace::Workspace>()
+        .flatten()
+        .and_then(|workspace| workspace.read(cx).active_actions(cx))
+        .filter(|found| !found.is_empty());
+    let mut menu = menu;
+    if definition {
+        menu = menu.action(
+            "Go to definition",
+            Some(IconName::ArrowUpRight),
+            Box::new(GoToDefinition),
+        );
+        menu = menu.action(
+            "Peek definition",
+            Some(IconName::Eye),
+            Box::new(PeekDefinition),
+        );
+    }
+    if references {
+        menu = menu.action(
+            "Find references",
+            Some(IconName::ListTree),
+            Box::new(FindReferences),
+        );
+    }
+    if rename && writable {
+        menu = menu.action("Rename symbol", Some(IconName::Pencil), Box::new(Rename));
+    }
+    if fixes && writable {
+        menu = menu.action(
+            "Code actions",
+            Some(IconName::Lightbulb),
+            Box::new(CodeActions),
+        );
+    }
+    if definition || references || rename || fixes {
+        menu = menu.separator();
+    }
+    if writable && selected {
+        menu = menu.action("Cut", None, Box::new(Cut));
+    }
+    menu = menu.action(
+        if selected { "Copy" } else { "Copy line" },
+        Some(IconName::Copy),
+        Box::new(Copy),
+    );
+    if writable {
+        menu = menu.action("Paste", None, Box::new(Paste));
+    }
+    menu = menu.separator();
+    if settings::flag("ai", cx) {
+        menu = menu.action(
+            "Ask agent",
+            Some(IconName::Sparkles),
+            Box::new(crate::workspace::AskAgent),
+        );
+    }
+    if writable && formatters > 0 {
+        menu = menu.action("Format", Some(IconName::Wand), Box::new(Format));
+    }
+    if writable && formatters > 1 {
+        menu = menu.action("Format with…", Some(IconName::Wand), Box::new(FormatWith));
+    }
+    if writable && conflicted {
+        menu = menu
+            .action("Keep current", None, Box::new(KeepCurrent))
+            .action("Keep incoming", None, Box::new(KeepIncoming))
+            .action("Keep both", None, Box::new(KeepBoth))
+            .separator();
+    }
+    if writable && changed {
+        menu = menu.action(
+            "Stage this change",
+            Some(IconName::Plus),
+            Box::new(StageChange),
+        );
+        menu = menu.action(
+            "Revert change",
+            Some(IconName::RotateCcw),
+            Box::new(RevertChange),
+        );
+    }
+    if folds {
+        menu = menu.submenu("Fold", Some(IconName::ListTree), move |menu, _, _| {
+            let menu = if foldable {
+                menu.action("Fold here", None, Box::new(Fold))
+                    .action("Unfold here", None, Box::new(Unfold))
+                    .separator()
+            } else {
+                menu
+            };
+            menu.action("Fold all", None, Box::new(FoldAll))
+                .action("Unfold all", None, Box::new(UnfoldAll))
+                .separator()
+                .action("Fold level 1", None, Box::new(FoldLevel1))
+                .action("Fold level 2", None, Box::new(FoldLevel2))
+                .action("Fold level 3", None, Box::new(FoldLevel3))
+        });
+    }
+    match found {
+        Some(found) => menu.submenu("This file", Some(IconName::FileCode), move |menu, _, _| {
+            crate::actions::add_to_menu(menu, &found)
+        }),
+        None => menu,
     }
 }
 

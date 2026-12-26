@@ -66,8 +66,8 @@ fn is_busy(lsp: &Lsp) -> bool {
 
 impl Workspace {
     fn servers_of(&self, path: &Path) -> Result<gpui::Entity<Lsp>, String> {
-        self.owner_of(path)
-            .map(|folder| folder.lsp.clone())
+        self.parts_of(path)
+            .map(|(lsp, _)| lsp)
             .or(self.lsp.clone())
             .ok_or("No project is open".into())
     }
@@ -371,9 +371,9 @@ impl Workspace {
 
     pub(super) fn symbols_for_agent(&self, query: &str, cx: &mut Context<Self>) -> Task<Done> {
         let asked: Vec<_> = self
-            .folders
+            .servers()
             .iter()
-            .flat_map(|folder| folder.lsp.read(cx).symbol_sources())
+            .flat_map(|lsp| lsp.read(cx).symbol_sources())
             .map(|rpc| rpc.request("workspace/symbol", json!({ "query": query })))
             .collect();
         if asked.is_empty() {
@@ -449,7 +449,7 @@ impl Workspace {
     }
 
     pub(super) fn trace_for_agent(&self, args: &Value, cx: &mut Context<Self>) -> Task<Done> {
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.near_root() else {
             return Task::ready(Err("No project is open".into()));
         };
         let hidden = search::excluded(&root, &settings::of(&root, "exclude", cx));

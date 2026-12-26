@@ -21,7 +21,7 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
     for context in ["Workspace", "Dialog", "Onboarding"] {
         bind!(all, Some(context), "tab" => ui::FocusNext, "shift-tab" => ui::FocusPrevious, "f6" => ui::FocusNext, "shift-f6" => ui::FocusPrevious);
     }
-    bind!(all, Some("Terminal"), "tab" => gpui::NoAction, "shift-tab" => gpui::NoAction, "f6" => gpui::NoAction, "shift-f6" => gpui::NoAction);
+    bind!(all, Some("Terminal"), "tab" => gpui::NoAction, "shift-tab" => gpui::NoAction, "f6" => gpui::NoAction, "shift-f6" => gpui::NoAction, "shift-f10" => gpui::NoAction);
     bind!(all, Some("Workspace"),
         "secondary-p" => OpenFiles,
         "secondary-shift-p" => OpenPalette,
@@ -34,6 +34,11 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "secondary-r" => OpenRecent,
         "secondary-k secondary-a" => AddFolder,
         "secondary-k secondary-e" => SwitchFolder,
+        "shift-f10" => OpenMenu,
+        "menu" => OpenMenu,
+        "secondary-k r" => SwitchRepository,
+        "secondary-k g" => NextRepository,
+        "secondary-k b" => SwitchBranch,
         "secondary-k e" => RevealActive,
         "secondary-k shift-enter" => PinTab,
         "secondary-\\" => SplitEditorRight,
@@ -346,6 +351,11 @@ fn defaults(mac: bool) -> Vec<KeyBinding> {
         "delete" => explorer::DeletePath,
         "shift-delete" => explorer::DeleteForever,
         "f2" => explorer::RenamePath,
+    );
+    bind!(all, Some("RepoList"),
+        "up" => menu::SelectPrevious,
+        "down" => menu::SelectNext,
+        "enter" => menu::Confirm,
     );
     bind!(all, Some("Problems"),
         "up" => menu::SelectPrevious,

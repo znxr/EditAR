@@ -224,7 +224,7 @@ impl Workspace {
             .iter()
             .zip(self.labels())
             .map(|(folder, label)| {
-                let status = &folder.git.read(cx).status;
+                let status = &folder.shown_git().read(cx).status;
                 let changes = match status.entries.len() {
                     0 => String::new(),
                     1 => "  1 change".into(),
@@ -470,6 +470,12 @@ impl Workspace {
                 .size(LabelSize::Small)
                 .color(Color::Accent)
         });
+        let inner = self.inner().map(|one| {
+            let outer = self.root.as_deref().unwrap_or(&one.root);
+            short(&crate::os::slashed(
+                one.root.strip_prefix(outer).unwrap_or(&one.root),
+            ))
+        });
         let every = labels.join("\n");
         let lights = cfg!(target_os = "macos") && !window.is_fullscreen();
         h_flex()
@@ -558,6 +564,11 @@ impl Workspace {
                             .flex_none()
                             .child(Label::new(name).size(LabelSize::Small).medium()),
                     )
+                    .children(inner.map(|inner| {
+                        Label::new(format!("/ {inner}"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                    }))
                     .children(more)
                     .when(labels.len() > 1, |this| this.tooltip(Tooltip::text(every)))
                     .child(
@@ -655,13 +666,7 @@ impl Workspace {
     pub(super) fn render_activity_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors;
         let flipped = settings::text("sidebar_side", cx) == "Right";
-        let repositories: HashMap<_, _> = self
-            .folders
-            .iter()
-            .map(|folder| folder.git.read(cx))
-            .map(|git| (git.root.clone(), git.status.entries.len()))
-            .collect();
-        let changes = repositories.values().sum();
+        let changes = self.git.read(cx).status.entries.len();
         let entry = |id: &'static str,
                      icon: IconName,
                      title: &'static str,
@@ -934,9 +939,9 @@ impl Workspace {
         let status = &git.status;
         let lsp = self.lsp.as_ref().map(|lsp| lsp.read(cx));
         let (errors, warnings) = self
-            .folders
+            .servers()
             .iter()
-            .map(|folder| folder.lsp.read(cx))
+            .map(|lsp| lsp.read(cx))
             .fold((0, 0), |sum, lsp| {
                 (sum.0 + lsp.count(1), sum.1 + lsp.count(2))
             });

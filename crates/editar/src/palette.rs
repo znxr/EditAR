@@ -14,7 +14,7 @@ use ui::{
 
 use crate::{
     fuzzy,
-    workspace::{Target, Workspace, act},
+    workspace::{Target, Workspace, act, folders::Files},
 };
 
 pub use places::{Origin, Places};
@@ -34,6 +34,7 @@ pub struct Item {
     pub color: Color,
     pub title: SharedString,
     pub detail: SharedString,
+    pub count: usize,
     pub key: Option<SharedString>,
     pub run: Run,
 }
@@ -50,6 +51,7 @@ impl Item {
             color: Color::Muted,
             title: title.into(),
             detail: detail.into(),
+            count: 0,
             key: None,
             run: Rc::new(run),
         }
@@ -58,7 +60,7 @@ impl Item {
 
 #[derive(Clone)]
 pub enum Source {
-    Files(Arc<Vec<String>>),
+    Files(Arc<Files>),
     Items(Rc<Vec<Item>>),
     Input(Submit),
     Search(Search),
@@ -66,6 +68,7 @@ pub enum Source {
 }
 
 pub struct Palette {
+    pub at: Option<Point<Pixels>>,
     input: Entity<TextInput>,
     source: Source,
     commands: Rc<Vec<Item>>,
@@ -77,6 +80,8 @@ pub struct Palette {
     filter: usize,
     scroll: UniformListScrollHandle,
     matching: Option<Task<()>>,
+    pending: bool,
+    wanted: Arc<()>,
     _subscription: Subscription,
 }
 
@@ -113,6 +118,7 @@ impl Palette {
             }
         });
         let mut this = Self {
+            at: None,
             input,
             source,
             commands,
@@ -124,6 +130,8 @@ impl Palette {
             filter: 0,
             scroll: UniformListScrollHandle::new(),
             matching: None,
+            pending: false,
+            wanted: Arc::default(),
             _subscription: subscription,
         };
         this.refresh(cx);
@@ -144,6 +152,7 @@ impl Palette {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
         self.query = self.input.read(cx).text().to_string();
         let query = self.query.trim_start_matches('>').trim().to_string();
         if let Source::Search(search) = &self.source {
@@ -214,7 +223,13 @@ impl Palette {
                 if query.is_empty() {
                     self.matching = None;
                     self.show(
-                        (0..files.len().min(MAX_RESULTS))
+                        (0..files.len())
+                            .filter(|ix| {
+                                files
+                                    .get(*ix)
+                                    .is_some_and(|name| !files.is_repeated(*ix, &name))
+                            })
+                            .take(MAX_RESULTS)
                             .map(|ix| (ix, Vec::new()))
                             .collect(),
                         cx,
@@ -222,7 +237,12 @@ impl Palette {
                     return;
                 }
                 let query = query.to_string();
-                let work = crate::git::query(cx, move || rank(&query, &files));
+                self.wanted = Arc::new(());
+                let wanted = Arc::downgrade(&self.wanted);
+                let work = crate::git::query(cx, move || {
+                    rank_while(&query, &files, || wanted.strong_count() > 0)
+                });
+                self.pending = true;
                 self.matching = Some(cx.spawn(async move |this, cx| {
                     let shown = work.await;
                     this.update(cx, |this, cx| this.show(shown, cx)).ok();
@@ -242,6 +262,7 @@ impl Palette {
     }
 
     fn show(&mut self, shown: Vec<(usize, Vec<usize>)>, cx: &mut Context<Self>) {
+        self.pending = false;
         self.shown = shown;
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -262,6 +283,16 @@ impl Palette {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            if let Some(task) = self.matching.take() {
+                self.matching = Some(cx.spawn_in(window, async move |this, cx| {
+                    task.await;
+                    this.update_in(cx, |this, window, cx| this.confirm(window, cx))
+                        .ok();
+                }));
+            }
+            return;
+        }
         let picked = self.shown.get(self.selected).map(|(ix, _)| *ix);
         match self.active() {
             Source::Search(_) => {}
@@ -289,7 +320,7 @@ impl Palette {
                 let (rest, target) = split_target(&self.query);
                 let file = picked
                     .filter(|_| !rest.is_empty() || target.is_none())
-                    .map(|ix| files[ix].clone());
+                    .and_then(|ix| Some(files.get(ix)?.into_owned()));
                 if file.is_none() && target.is_none() {
                     return;
                 }
@@ -308,7 +339,7 @@ impl Palette {
         range
             .filter_map(|ix| {
                 let (entry, found) = self.shown.get(ix)?;
-                let (icon, color, title, detail, key, hits_shown) = match &source {
+                let (icon, color, title, detail, key, count, hits_shown) = match &source {
                     Source::Items(items) => {
                         let item = items.get(*entry)?;
                         (
@@ -317,6 +348,7 @@ impl Palette {
                             item.title.to_string(),
                             item.detail.clone(),
                             item.key.clone(),
+                            item.count,
                             found.clone(),
                         )
                     }
@@ -328,7 +360,7 @@ impl Palette {
                             .filter(|at| **at >= name)
                             .map(|at| at - name)
                             .collect();
-                        let (icon, color) = crate::explorer::file_icon(path);
+                        let (icon, color) = crate::explorer::file_icon(&path);
                         let folder = path[..name].trim_end_matches('/').to_string();
                         (
                             icon,
@@ -336,6 +368,7 @@ impl Palette {
                             path[name..].to_string(),
                             folder.into(),
                             None,
+                            0,
                             inside,
                         )
                     }
@@ -391,6 +424,7 @@ impl Palette {
                                         .ellipsis(detail),
                                 ),
                         )
+                        .child(ui::CountBadge::new(count))
                         .children(key.map(Kbd::new))
                         .into_any_element(),
                 )
@@ -429,21 +463,39 @@ pub fn split_target(query: &str) -> (&str, Option<Target>) {
     }
 }
 
-pub fn rank(query: &str, files: &[String]) -> Vec<(usize, Vec<usize>)> {
+pub fn rank(query: &str, files: &Files) -> Vec<(usize, Vec<usize>)> {
+    rank_while(query, files, || true)
+}
+
+fn rank_while(
+    query: &str,
+    files: &Files,
+    wanted: impl Fn() -> bool + Sync,
+) -> Vec<(usize, Vec<usize>)> {
     let size = files.len().div_ceil(4).max(1);
     let mut scored: Vec<(i32, usize, usize, Vec<usize>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = files
-            .chunks(size)
-            .enumerate()
-            .map(|(chunk, part)| {
+        let wanted = &wanted;
+        let workers: Vec<_> = (0..4)
+            .map(|chunk| {
                 scope.spawn(move || {
-                    part.iter()
-                        .enumerate()
-                        .filter_map(|(ix, path)| {
-                            let (score, hits) = fuzzy::score(query, path)?;
-                            Some((-score, path.len(), chunk * size + ix, hits))
+                    let mut found: Vec<_> = (chunk * size..((chunk + 1) * size).min(files.len()))
+                        .take_while(|ix| ix % 512 != 0 || wanted())
+                        .filter_map(|ix| {
+                            let path = files.get(ix)?;
+                            let (score, hits) = fuzzy::score(query, &path)?;
+                            (!files.is_repeated(ix, &path)).then_some((
+                                -score,
+                                path.len(),
+                                ix,
+                                hits,
+                            ))
                         })
-                        .collect::<Vec<_>>()
+                        .collect();
+                    if found.len() > MAX_RESULTS {
+                        found.select_nth_unstable(MAX_RESULTS);
+                        found.truncate(MAX_RESULTS);
+                    }
+                    found
                 })
             })
             .collect();
@@ -472,7 +524,8 @@ impl Render for Palette {
         };
         let width = match places {
             Some(_) => (window.viewport_size().width * 0.92).min(px(1180.)),
-            None => rems_from_px(640.).to_pixels(window.rem_size()),
+            None => rems_from_px(if self.at.is_some() { 340. } else { 640. })
+                .to_pixels(window.rem_size()),
         };
         let hint = |keys: &'static str, label: &'static str| {
             h_flex().gap_1().child(Kbd::new(keys)).child(
@@ -552,43 +605,45 @@ impl Render for Palette {
                     ),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(ui::fit(34., 27.))
-                    .px_3()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(colors.border_variant)
-                    .bg(colors.surface)
-                    .rounded_b_xl()
-                    .when(!input, |this| {
-                        this.child(hint("\u{2191}\u{2193}", "navigate"))
-                    })
-                    .child(hint("Enter", if input { "confirm" } else { "open" }))
-                    .when(places.is_some(), |this| {
-                        let beside = if cfg!(target_os = "macos") {
-                            "\u{2318}Enter"
-                        } else {
-                            "Ctrl Enter"
-                        };
-                        this.child(hint(beside, "open beside"))
-                            .child(hint("Tab", "filter"))
-                            .child(hint("F4", "next after closing"))
-                    })
-                    .child(hint("Esc", "close"))
-                    .child(div().flex_1())
-                    .when(matches!(self.source, Source::Files(_)), |this| {
-                        this.child(hint(">", "commands")).child(hint(":", "line"))
-                    })
-                    .when(input, |this| {
-                        this.child(
-                            Label::new(self.label.clone())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
-                    }),
-            )
+            .when(self.at.is_none(), |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .h(ui::fit(34., 27.))
+                        .px_3()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(colors.border_variant)
+                        .bg(colors.surface)
+                        .rounded_b_xl()
+                        .when(!input, |this| {
+                            this.child(hint("\u{2191}\u{2193}", "navigate"))
+                        })
+                        .child(hint("Enter", if input { "confirm" } else { "open" }))
+                        .when(places.is_some(), |this| {
+                            let beside = if cfg!(target_os = "macos") {
+                                "\u{2318}Enter"
+                            } else {
+                                "Ctrl Enter"
+                            };
+                            this.child(hint(beside, "open beside"))
+                                .child(hint("Tab", "filter"))
+                                .child(hint("F4", "next after closing"))
+                        })
+                        .child(hint("Esc", "close"))
+                        .child(div().flex_1())
+                        .when(matches!(self.source, Source::Files(_)), |this| {
+                            this.child(hint(">", "commands")).child(hint(":", "line"))
+                        })
+                        .when(input, |this| {
+                            this.child(
+                                Label::new(self.label.clone())
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Placeholder),
+                            )
+                        }),
+                )
+            })
     }
 }
 
@@ -613,7 +668,17 @@ mod tests {
 
     #[test]
     fn ranks_across_chunks() {
-        let files: Vec<String> = (0..50).map(|ix| format!("dir/file{ix}.rs")).collect();
-        assert_eq!(rank("file42", &files)[0].0, 42);
+        let names: Vec<String> = (0..50).map(|ix| format!("dir/file{ix}.rs")).collect();
+        let files = Files {
+            recent: vec!["web/dir/file42.rs".into()],
+            rest: vec![
+                ("api/".into(), Arc::new(names.clone())),
+                ("web/".into(), Arc::new(names)),
+            ],
+        };
+        let found: Vec<_> = rank("file42", &files).iter().map(|one| one.0).collect();
+        assert_eq!(found, [0, 43]);
+        assert_eq!(files.get(43).unwrap(), "api/dir/file42.rs");
+        assert_eq!(files.get(101), None);
     }
 }

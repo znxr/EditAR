@@ -690,6 +690,63 @@ def notes():
     stop()
 
 
+def repos():
+    folder = WORK / "many"
+    git = lambda name, *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder / name)
+
+    def make(name):
+        save(f"many/{name}/{name}.txt", f"{name}\n")
+        git(name, "init", "-qb", "main")
+        git(name, "config", "user.name", "t")
+        git(name, "config", "user.email", "t@example.com")
+        git(name, "add", "-A")
+        git(name, "commit", "-qm", "first")
+
+    def last(name):
+        return subprocess.run(["git", "log", "-1", "--format=%s"], cwd=folder / name, capture_output=True, text=True).stdout.strip()
+
+    for name in ("api", "web", "docs"):
+        make(name)
+    save("many/api/api.txt", "changed\n")
+    start(folder)
+    for name in ("web", "late"):
+        if name == "late":
+            make(name)
+            time.sleep(3)
+        open_file(f"{name}.txt")
+        write("More ")
+        press("s", control=True, wait=2)
+        press("g", control=True, shift=True, wait=2)
+        write(f"change {name}")
+        shot(f"repos-{name}")
+        press("Enter", control=True, wait=4)
+        check(f"repositories inside a folder: {name} gets its commit", last(name) == f"change {name}")
+    check("repositories inside a folder: the others are left alone", last("api") == last("docs") == "first")
+    shot("repos-after")
+    open_file("api.txt")
+    command("Git: Stage everything")
+    staged = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=folder / "api", capture_output=True, text=True).stdout.strip()
+    check("only the keyboard: everything is staged", staged == "api.txt")
+    command("Git: Commit")
+    write("by keyboard")
+    press("Enter", control=True, wait=4)
+    check("only the keyboard: the commit is made", last("api") == "by keyboard")
+    press("k", control=True, wait=0.3)
+    press("r", wait=1.5)
+    shot("repos-choose")
+    write("web")
+    press("Enter", wait=3)
+    command("Git: Undo the last commit")
+    time.sleep(2)
+    check("only the keyboard: another repository is chosen", last("web") == "first" and last("api") == "by keyboard")
+    press("e", control=True, shift=True)
+    press("F10", shift=True, wait=1.5)
+    shot("repos-menu")
+    press("Escape")
+    is_open("with many repositories")
+    stop()
+
+
 def hunt():
     folder = WORK / "hunt"
     git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder)
@@ -733,6 +790,7 @@ def main():
     stop()
     basics()
     notes()
+    repos()
     hunt()
     references()
     routes()

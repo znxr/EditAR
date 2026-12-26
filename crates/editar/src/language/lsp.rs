@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -267,6 +267,12 @@ struct Server {
     capabilities: Option<Value>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.rpc.stop();
+    }
+}
+
 pub enum LspEvent {
     ApplyEdit(Value),
     Diagnostics,
@@ -332,6 +338,7 @@ pub struct Lsp {
     unused: HashMap<SharedString, Instant>,
     away: Option<Instant>,
     paused: bool,
+    asleep: bool,
     _rest: Option<gpui::Task<()>>,
     reported: Instant,
     linting: HashMap<&'static str, Option<PathBuf>>,
@@ -411,6 +418,7 @@ impl Lsp {
             unused: HashMap::new(),
             away: None,
             paused: false,
+            asleep: false,
             _rest: None,
             reported: Instant::now(),
             linting: HashMap::new(),
@@ -469,6 +477,40 @@ impl Lsp {
         }
     }
 
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    pub fn sleep(&mut self, asleep: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.asleep, asleep) == asleep {
+            return;
+        }
+        if asleep {
+            self.servers.clear();
+            self.unused.clear();
+            self.pulls.clear();
+            self.working
+                .retain(|one| tools::TOOLS.iter().any(|tool| one.server == tool.title));
+        } else {
+            self.start_all(cx);
+            for path in self.documents.keys().cloned().collect::<Vec<_>>() {
+                self.lint(&path, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_all(&mut self, cx: &mut Context<Self>) {
+        let languages: Vec<_> = self
+            .documents
+            .values()
+            .map(|document| document.lang)
+            .collect();
+        for lang in languages {
+            self.start(lang, cx);
+        }
+    }
+
     pub fn focused(&mut self, on: bool, cx: &mut Context<Self>) {
         self.away = if on {
             None
@@ -476,14 +518,7 @@ impl Lsp {
             self.away.or_else(|| Some(Instant::now()))
         };
         if on {
-            let languages: Vec<_> = self
-                .documents
-                .values()
-                .map(|document| document.lang)
-                .collect();
-            for lang in languages {
-                self.start(lang, cx);
-            }
+            self.start_all(cx);
         }
     }
 
@@ -635,7 +670,9 @@ impl Lsp {
             .documents
             .get(path)
             .map(|document| document.lang)
-            .filter(|_| path.starts_with(&self.root) && crate::trust::allows(&self.root))
+            .filter(|_| {
+                !self.asleep && path.starts_with(&self.root) && crate::trust::allows(&self.root)
+            })
         else {
             return;
         };
@@ -854,14 +891,7 @@ impl Lsp {
             .values_mut()
             .for_each(|servers| forget(servers, name));
         self.paused = false;
-        let languages: Vec<_> = self
-            .documents
-            .values()
-            .map(|document| document.lang)
-            .collect();
-        for lang in languages {
-            self.start(lang, cx);
-        }
+        self.start_all(cx);
         cx.emit(LspEvent::Diagnostics);
         cx.notify();
     }
@@ -892,14 +922,7 @@ impl Lsp {
         self.complained.clear();
         self.working
             .retain(|one| tools::TOOLS.iter().any(|tool| one.server == tool.title));
-        let languages: Vec<_> = self
-            .documents
-            .values()
-            .map(|document| document.lang)
-            .collect();
-        for lang in languages {
-            self.start(lang, cx);
-        }
+        self.start_all(cx);
         for path in self.documents.keys().cloned().collect::<Vec<_>>() {
             self.lint(&path, cx);
         }
@@ -986,6 +1009,7 @@ impl Lsp {
         text: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.sleep(false, cx);
         let fresh = !self.documents.contains_key(path);
         if fresh {
             self.open(path.into(), lang, Rope::from_str(text), cx);
@@ -1087,7 +1111,10 @@ impl Lsp {
     }
 
     pub fn files_changed(&self, events: &[notify::Event]) {
-        let mut changes: Vec<(PathBuf, u8)> = Vec::new();
+        if !self.servers.keys().any(|name| self.watching.contains(name)) {
+            return;
+        }
+        let mut changes: BTreeMap<&Path, u8> = BTreeMap::new();
         for event in events {
             for path in event.paths.iter().filter(|path| {
                 path.starts_with(&self.root)
@@ -1100,10 +1127,10 @@ impl Lsp {
                 } else {
                     2
                 };
-                match changes.iter_mut().find(|(known, _)| known == path) {
-                    Some((_, was)) => *was = if *was == 1 && kind == 2 { 1 } else { kind },
-                    None => changes.push((path.clone(), kind)),
-                }
+                changes
+                    .entry(path)
+                    .and_modify(|was| *was = if *was == 1 && kind == 2 { 1 } else { kind })
+                    .or_insert(kind);
             }
         }
         let changes: Vec<_> = changes
@@ -1159,7 +1186,7 @@ impl Lsp {
     }
 
     fn start(&mut self, lang: &'static Lang, cx: &mut Context<Self>) {
-        if self.paused || !crate::trust::allows(&self.root) {
+        if self.paused || self.asleep || !crate::trust::allows(&self.root) {
             return;
         }
         let overrides = settings::of(&self.root, "servers", cx);

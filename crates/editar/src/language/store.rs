@@ -1047,7 +1047,11 @@ impl Focusable for StoreView {
 }
 
 impl StoreView {
-    pub fn new(lsp: Option<Entity<Lsp>>, files: &[String], cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        lsp: Option<Entity<Lsp>>,
+        files: &crate::workspace::folders::Files,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(cx)
                 .placeholder("Search servers or languages")
@@ -1061,7 +1065,7 @@ impl StoreView {
             cx.notify();
         });
         let mut seen: HashMap<&'static str, usize> = HashMap::new();
-        for file in files.iter().take(20_000) {
+        for file in files.names().step_by(files.len() / 20_000 + 1) {
             let lang = Lang::for_path(file.as_ref());
             if lang.id != "plaintext" {
                 *seen.entry(lang.name).or_default() += 1;
@@ -1085,7 +1089,7 @@ impl StoreView {
             only_verified: false,
             working: HashMap::new(),
             project: project.into_iter().map(|(name, _)| name).collect(),
-            filter: if files.is_empty() {
+            filter: if files.len() == 0 {
                 Filter::All
             } else {
                 Filter::Project

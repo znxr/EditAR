@@ -19,7 +19,7 @@ use ui::{
 use crate::{
     actions,
     git::diff::Side,
-    git::{Entry, Git},
+    git::{Entry, Git, Status},
     settings,
     workspace::{self, Workspace, act},
 };
@@ -46,6 +46,7 @@ pub struct Explorer {
     open: Option<PathBuf>,
     ignore: Gitignore,
     hidden: Gitignore,
+    repos: Vec<(Arc<Path>, Arc<Status>)>,
     changes: HashMap<PathBuf, (char, Color)>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -104,6 +105,21 @@ pub fn usual_icon(name: &str) -> (IconName, Color) {
     }
 }
 
+fn mark(root: &Path, status: &Status, changes: &mut HashMap<PathBuf, (char, Color)>) {
+    for entry in &status.entries {
+        let path = root.join(&entry.path);
+        let mark = status_mark(entry);
+        for parent in path
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| parent.starts_with(root))
+        {
+            changes.entry(parent.to_path_buf()).or_insert((' ', mark.1));
+        }
+        changes.insert(path, mark);
+    }
+}
+
 impl Explorer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
@@ -114,6 +130,7 @@ impl Explorer {
             open: None,
             ignore: Gitignore::empty(),
             hidden: Gitignore::empty(),
+            repos: Vec::new(),
             changes: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -152,28 +169,25 @@ impl Explorer {
             .cloned()
     }
 
+    pub fn set_repos(&mut self, repos: Vec<(Arc<Path>, Arc<Status>)>, cx: &mut Context<Self>) {
+        if self.repos != repos {
+            self.repos = repos;
+            self.load_changes(cx);
+        }
+    }
+
     fn load_changes(&mut self, cx: &mut Context<Self>) {
-        self.changes.clear();
+        let mut changes = HashMap::new();
         for (_, git) in &self.folders {
             let git = git.read(cx);
-            let Some(root) = &git.root else {
-                continue;
-            };
-            for entry in &git.status.entries {
-                let path = root.join(&entry.path);
-                let mark = status_mark(entry);
-                for parent in path
-                    .ancestors()
-                    .skip(1)
-                    .take_while(|parent| parent.starts_with(root))
-                {
-                    self.changes
-                        .entry(parent.to_path_buf())
-                        .or_insert((' ', mark.1));
-                }
-                self.changes.insert(path, mark);
+            if let Some(root) = &git.root {
+                mark(root, &git.status, &mut changes);
             }
         }
+        for (root, status) in &self.repos {
+            mark(root, status, &mut changes);
+        }
+        self.changes = changes;
         cx.notify();
     }
 
@@ -234,7 +248,12 @@ impl Explorer {
                 depth,
                 ignored,
             });
-            if open {
+            if open && path.join(".git").exists() {
+                let own = Gitignore::new(path.join(".gitignore")).0;
+                let outer = std::mem::replace(&mut self.ignore, own);
+                self.walk(&path, depth + 1, ignored);
+                self.ignore = outer;
+            } else if open {
                 self.walk(&path, depth + 1, ignored);
             }
         }
@@ -371,6 +390,7 @@ impl Explorer {
                         .depth(row.depth)
                         .toggle(open)
                         .selected(self.selected.as_ref() == Some(&row.path))
+                        .in_list(&self.focus)
                         .start_slot(Icon::new(icon).size(IconSize::Small).color(if row.ignored {
                             Color::Disabled
                         } else {
@@ -823,7 +843,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn duplicate(path: &Path, window: &mut Window, cx: &mut App) {
+pub fn duplicate(path: &Path, window: &mut Window, cx: &mut App) {
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -857,7 +877,11 @@ fn duplicate(path: &Path, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn create(parent: PathBuf, folder: bool, window: &mut Window, cx: &mut App) {
+pub fn home(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(path).into()
+}
+
+pub fn create(parent: PathBuf, folder: bool, window: &mut Window, cx: &mut App) {
     act(window, cx, move |workspace, window, cx| {
         let label = if folder {
             "Name of the new folder"
@@ -887,7 +911,7 @@ fn create(parent: PathBuf, folder: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn rename(path: PathBuf, window: &mut Window, cx: &mut App) {
+pub fn rename(path: PathBuf, window: &mut Window, cx: &mut App) {
     act(window, cx, move |workspace, window, cx| {
         let old = path
             .file_name()

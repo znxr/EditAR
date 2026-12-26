@@ -762,9 +762,9 @@ impl Workspace {
                 .iter()
                 .any(|job| job.path == path && !matches!(job.state, State::Skipped(_)))
         };
-        self.folders
+        self.servers()
             .iter()
-            .flat_map(|folder| folder.lsp.read(cx).all_diagnostics())
+            .flat_map(|lsp| lsp.read(cx).all_diagnostics())
             .filter(|(path, item)| item.severity == 1 && ours(path))
             .map(|(path, item)| format!("{}: {}", self.shown(path), item.message))
             .collect()

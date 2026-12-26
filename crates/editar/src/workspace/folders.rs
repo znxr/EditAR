@@ -1,10 +1,56 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::remote::Far;
+use eyes::Eyes;
+use inner::{Loose, Parts, Project, Repo};
+
+#[derive(Default)]
+pub struct Files {
+    pub recent: Vec<String>,
+    pub rest: Vec<(String, Arc<Vec<String>>)>,
+}
+
+impl Files {
+    pub fn len(&self) -> usize {
+        self.recent.len()
+            + self
+                .rest
+                .iter()
+                .map(|(_, files)| files.len())
+                .sum::<usize>()
+    }
+
+    pub fn get(&self, ix: usize) -> Option<Cow<'_, str>> {
+        if let Some(name) = self.recent.get(ix) {
+            return Some(name.into());
+        }
+        let mut ix = ix - self.recent.len();
+        for (label, files) in &self.rest {
+            match files.get(ix) {
+                Some(name) if label.is_empty() => return Some(name.into()),
+                Some(name) => return Some(format!("{label}{name}").into()),
+                None => ix -= files.len(),
+            }
+        }
+        None
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.recent
+            .iter()
+            .chain(self.rest.iter().flat_map(|(_, files)| files.iter()))
+    }
+
+    pub fn is_repeated(&self, ix: usize, name: &str) -> bool {
+        ix >= self.recent.len() && self.recent.iter().any(|one| one == name)
+    }
+}
 
 pub(super) struct Folder {
     pub root: Arc<Path>,
     pub git: Entity<Git>,
-    git_panel: Entity<GitPanel>,
+    pub git_panel: Entity<GitPanel>,
     compare: Entity<ComparePanel>,
     pulls: Entity<PullsPanel>,
     tickets: Entity<TicketsPanel>,
@@ -12,10 +58,60 @@ pub(super) struct Folder {
     api_panel: Entity<ApiPanel>,
     pub lsp: Entity<Lsp>,
     files: Arc<Vec<String>>,
+    kinds: HashSet<&'static str>,
     listing: Option<Task<()>>,
     watcher: Option<Task<()>>,
-    far: Option<Far>,
+    exclude: Value,
+    pub watched: bool,
+    pub eyes: Option<Arc<std::sync::Mutex<Eyes>>>,
+    pub far: Option<Far>,
+    pub loose: Loose,
+    pub repos: Vec<Repo>,
+    pub inner: Vec<Project>,
+    pub chosen: Option<Arc<Path>>,
+    pub unseen: HashSet<Arc<Path>>,
+    pub looking: Option<Task<()>>,
+    pub survey: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Folder {
+    pub fn sorted_repos(&self) -> Vec<&Repo> {
+        let mut repos: Vec<_> = self.repos.iter().collect();
+        repos.sort_by_key(|repo| !repo.is_busy());
+        repos
+    }
+
+    pub fn parts(&self) -> Parts {
+        Parts {
+            git: self.git.clone(),
+            git_panel: self.git_panel.clone(),
+            compare: self.compare.clone(),
+            pulls: self.pulls.clone(),
+            tickets: self.tickets.clone(),
+        }
+    }
+
+    pub fn inner(&self) -> Option<&Project> {
+        let chosen = self.chosen.as_ref()?;
+        self.inner.iter().find(|one| one.root == *chosen)
+    }
+
+    pub fn inner_at(&self, path: &Path) -> Option<&Project> {
+        self.inner
+            .iter()
+            .filter(|one| path.starts_with(&one.root))
+            .max_by_key(|one| one.root.as_os_str().len())
+    }
+
+    pub fn shown_git(&self) -> &Entity<Git> {
+        self.inner().map_or(&self.git, |one| &one.parts.git)
+    }
+
+    fn gits(&self) -> Vec<Entity<Git>> {
+        let inner = self.inner.iter().map(|one| one.parts.git.clone());
+        std::iter::once(self.git.clone()).chain(inner).collect()
+    }
 }
 
 pub fn labels(roots: &[&Path]) -> Vec<String> {
@@ -141,31 +237,33 @@ impl Workspace {
         locate(&self.roots(), self.here(), name)
     }
 
-    pub fn file_list(&self) -> Arc<Vec<String>> {
-        let recent: Vec<String> = self
+    pub fn file_kinds(&self) -> HashSet<&'static str> {
+        let kinds = self.folders.iter().flat_map(|folder| &folder.kinds);
+        kinds.copied().collect()
+    }
+
+    pub fn file_list(&self) -> Arc<Files> {
+        let recent = self
             .recent
             .iter()
             .filter(|path| self.holds(path))
             .map(|path| self.shown(path))
             .collect();
-        let seen: HashSet<&String> = recent.iter().collect();
-        let labels = self.labels();
-        let many = labels.len() > 1;
-        let all = self
+        let many = self.folders.len() > 1;
+        let rest = self
             .folders
             .iter()
-            .zip(&labels)
-            .flat_map(|(folder, label)| {
-                folder.files.iter().map(move |file| {
-                    if many {
-                        format!("{label}/{file}")
-                    } else {
-                        file.clone()
-                    }
-                })
-            });
-        let rest: Vec<String> = all.filter(|file| !seen.contains(file)).collect();
-        Arc::new(recent.iter().cloned().chain(rest).collect())
+            .zip(self.labels())
+            .map(|(folder, label)| {
+                let label = if many {
+                    format!("{label}/")
+                } else {
+                    String::new()
+                };
+                (label, folder.files.clone())
+            })
+            .collect();
+        Arc::new(Files { recent, rest })
     }
 
     pub(super) fn watch_store(
@@ -181,7 +279,10 @@ impl Workspace {
                     this.toast(done.clone(), false, cx);
                     this.reload_editors(None, cx);
                 }
-                GitEvent::Changed => cx.notify(),
+                GitEvent::Changed => {
+                    this.share_repos(cx);
+                    cx.notify();
+                }
             }),
             cx.observe_in(api, window, |this, api, window, cx| {
                 let gone = this.items.iter().position(|item| matches!(item, Item::Api(view) if view.read(cx).store == api && !api.read(cx).has(view.read(cx).request_id())));
@@ -202,10 +303,9 @@ impl Workspace {
         self.git = cx.new(|cx| Git::new(None, cx));
         self.api = cx.new(|_| ApiStore::new());
         self.spare = Self::watch_store(&self.git, &self.api, window, cx);
-        self.git_panel = cx.new(|cx| GitPanel::new(self.git.clone(), cx));
-        self.compare = cx.new(|cx| ComparePanel::new(self.git.clone(), cx));
-        self.pulls = cx.new(|cx| PullsPanel::new(self.git.clone(), cx));
-        self.tickets = cx.new(|cx| TicketsPanel::new(self.git.clone(), cx));
+        let parts = Parts::new(self.git.clone(), cx);
+        (self.git_panel, self.compare) = (parts.git_panel, parts.compare);
+        (self.pulls, self.tickets) = (parts.pulls, parts.tickets);
         self.agent.update(cx, |agent, cx| {
             agent.set_place(self.git.clone(), self.pulls.clone(), cx)
         });
@@ -230,6 +330,27 @@ impl Workspace {
         folders.find(|folder| *folder.root == *root)?.far.as_mut()
     }
 
+    pub(super) fn start_lsp(
+        &self,
+        root: Arc<Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Lsp>, [Subscription; 2]) {
+        let lsp = cx.new(|_| Lsp::new(root));
+        lsp.update(cx, |lsp, cx| lsp.watch_idle(cx));
+        let heard = cx.subscribe_in(&lsp, window, |this, _, event, window, cx| match event {
+            LspEvent::ApplyEdit(edit) => this.apply_edit(edit, window, cx),
+            LspEvent::Message(text) => this.toast(
+                text.clone(),
+                text.contains("stopped") || text.contains("could not"),
+                cx,
+            ),
+            LspEvent::Diagnostics | LspEvent::Refresh => cx.notify(),
+        });
+        let seen = cx.observe(&lsp, |_, _, cx| cx.notify());
+        (lsp, [heard, seen])
+    }
+
     pub(super) fn mount(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let root: Arc<Path> = crate::os::real(&root).unwrap_or(root).into();
         if self.has_root(&root) {
@@ -247,24 +368,11 @@ impl Workspace {
             .update(cx, |git, cx| git.discover(root.to_path_buf(), cx));
         self.api
             .update(cx, |api, cx| api.set_root(root.clone(), cx));
-        let lsp = cx.new(|_| Lsp::new(root.clone()));
-        lsp.update(cx, |lsp, cx| lsp.watch_idle(cx));
+        let (lsp, heard) = self.start_lsp(root.clone(), window, cx);
         let mut subscriptions = std::mem::take(&mut self.spare);
-        subscriptions.push(cx.subscribe_in(
-            &lsp,
-            window,
-            |this, _, event, window, cx| match event {
-                LspEvent::ApplyEdit(edit) => this.apply_edit(edit, window, cx),
-                LspEvent::Message(text) => this.toast(
-                    text.clone(),
-                    text.contains("stopped") || text.contains("could not"),
-                    cx,
-                ),
-                LspEvent::Diagnostics | LspEvent::Refresh => cx.notify(),
-            },
-        ));
-        subscriptions.push(cx.observe(&lsp, |_, _, cx| cx.notify()));
+        subscriptions.extend(heard);
         let far = self.follow_remote(&root, window, cx);
+        let inside = far.is_none() && settings::get("inner_repos", cx).as_u64().unwrap_or(0) > 0;
         self.folders.push(Folder {
             far,
             root: root.clone(),
@@ -277,22 +385,28 @@ impl Workspace {
             api_panel: self.api_panel.clone(),
             lsp,
             files: Arc::default(),
+            kinds: HashSet::new(),
             listing: None,
             watcher: None,
+            exclude: Value::Null,
+            watched: false,
+            eyes: None,
+            loose: if inside {
+                inner::looseness(&root)
+            } else {
+                Loose::default()
+            },
+            repos: Vec::new(),
+            inner: Vec::new(),
+            chosen: None,
+            unseen: HashSet::new(),
+            looking: None,
+            survey: None,
             _subscriptions: subscriptions,
         });
-        for editor in self.editors() {
-            let place = editor
-                .read(cx)
-                .path
-                .as_ref()
-                .and_then(|path| self.owner_of(path))
-                .map(|folder| (folder.lsp.clone(), folder.git.clone()));
-            if let Some((lsp, git)) = place {
-                editor.update(cx, |editor, cx| editor.follow(lsp, git, cx));
-            }
-        }
+        self.follow_parts(cx);
         self.index(&root, cx);
+        self.survey(&root, cx);
         self.root = None;
         self.turn_to(&root, window, cx);
         self.share_folders(cx);
@@ -347,6 +461,9 @@ impl Workspace {
                 .update(cx, |git, cx| git.discover(folder.root.to_path_buf(), cx));
             folder.lsp.update(cx, |lsp, cx| lsp.restart(cx));
         }
+        for root in roots {
+            self.look_again(root, cx);
+        }
         if self.right {
             self.agent.update(cx, |agent, cx| agent.opened(cx));
         }
@@ -357,6 +474,28 @@ impl Workspace {
             window.focus(&item.focus(cx));
         }
         cx.notify();
+    }
+
+    pub(super) fn share_servers(&self, cx: &mut Context<Self>) {
+        let many = self.folders.len() > 1;
+        let servers = self
+            .folders
+            .iter()
+            .zip(self.labels())
+            .flat_map(|(folder, label)| {
+                let label = if many { label } else { String::new() };
+                let inner = folder.inner.iter().filter_map(|one| {
+                    let inside = one.root.strip_prefix(&folder.root).ok()?;
+                    let name = crate::os::slashed(&Path::new(&label).join(inside));
+                    Some((name, one.lsp.clone()?))
+                });
+                std::iter::once((label.clone(), folder.lsp.clone()))
+                    .chain(inner)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.problems
+            .update(cx, |problems, cx| problems.set_servers(servers, cx));
     }
 
     pub(super) fn share_folders(&mut self, cx: &mut Context<Self>) {
@@ -373,12 +512,6 @@ impl Workspace {
                 )
             })
             .collect();
-        let servers = self
-            .folders
-            .iter()
-            .zip(&named)
-            .map(|(folder, (label, _))| (label.clone(), folder.lsp.clone()))
-            .collect();
         let repositories = self
             .folders
             .iter()
@@ -386,8 +519,7 @@ impl Workspace {
             .collect();
         self.explorer
             .update(cx, |explorer, cx| explorer.set_folders(repositories, cx));
-        self.problems
-            .update(cx, |problems, cx| problems.set_servers(servers, cx));
+        self.share_servers(cx);
         let first = self.folders.first().map(|folder| folder.root.clone());
         self.debugger
             .update(cx, |debugger, cx| debugger.set_root(first.as_deref(), cx));
@@ -405,44 +537,72 @@ impl Workspace {
     }
 
     pub fn turn_to(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self
-            .folders
-            .iter()
-            .find(|folder| &*folder.root == root && self.root.as_ref() != Some(&folder.root))
-        else {
+        let folder = self.folders.iter().find(|folder| *folder.root == *root);
+        let chosen = folder.and_then(|folder| folder.chosen.clone());
+        self.turn(root, chosen, window, cx);
+    }
+
+    pub(super) fn turn(
+        &mut self,
+        root: &Path,
+        inner: Option<Arc<Path>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.folders.iter().position(|one| *one.root == *root) else {
             return;
         };
+        let folder = &mut self.folders[at];
+        let moved = self.root.as_ref() != Some(&folder.root);
+        if !moved && folder.chosen == inner {
+            return;
+        }
+        folder.chosen = inner;
+        let parts = folder
+            .inner()
+            .map_or_else(|| folder.parts(), |one| one.parts.clone());
+        let lsp = folder.inner().and_then(|one| one.lsp.clone());
+        self.lsp = Some(lsp.unwrap_or(folder.lsp.clone()));
         let focused = self.left && self.panel_focus(cx).contains_focused(window, cx);
-        self.compare
-            .update(cx, |compare, _| compare.visible = false);
-        self.pulls.update(cx, |pulls, _| pulls.visible = false);
-        self.tickets
-            .update(cx, |tickets, _| tickets.visible = false);
-        self.tickets = folder.tickets.clone();
-        (self.root, self.lsp) = (Some(folder.root.clone()), Some(folder.lsp.clone()));
-        (self.git, self.git_panel, self.compare, self.pulls) = (
-            folder.git.clone(),
-            folder.git_panel.clone(),
-            folder.compare.clone(),
-            folder.pulls.clone(),
-        );
-        (self.api, self.api_panel) = (folder.api.clone(), folder.api_panel.clone());
-        self.agent.update(cx, |agent, cx| {
-            agent.set_place(self.git.clone(), self.pulls.clone(), cx)
-        });
-        settings::enter(Some(root), cx);
-        window.set_window_title(&format!("{} - {}", self.labels()[self.here()], ui::NAME));
-        self.docker.update(cx, |docker, cx| {
-            docker.set_root(Some(root.to_path_buf()), cx)
-        });
-        self.terminals
-            .update(cx, |terminals, _| terminals.root = root.to_path_buf());
-        self.sync_panels(cx);
+        if moved {
+            let folder = &self.folders[at];
+            self.root = Some(folder.root.clone());
+            (self.api, self.api_panel) = (folder.api.clone(), folder.api_panel.clone());
+            settings::enter(Some(root), cx);
+            window.set_window_title(&format!("{} - {}", self.labels()[self.here()], ui::NAME));
+            self.docker.update(cx, |docker, cx| {
+                docker.set_root(Some(root.to_path_buf()), cx)
+            });
+            self.terminals
+                .update(cx, |terminals, _| terminals.root = root.to_path_buf());
+        }
+        self.place_parts(parts, cx);
         if focused {
             window.focus(&self.panel_focus(cx));
         }
         self.find_runs(cx);
         cx.notify();
+    }
+
+    pub(super) fn place_parts(&mut self, parts: Parts, cx: &mut Context<Self>) {
+        self.compare
+            .update(cx, |compare, _| compare.visible = false);
+        self.pulls.update(cx, |pulls, _| pulls.visible = false);
+        self.tickets
+            .update(cx, |tickets, _| tickets.visible = false);
+        for folder in &self.folders {
+            for one in &folder.inner {
+                let resting = one.parts.git != parts.git;
+                one.parts.git.update(cx, |git, _| git.resting = resting);
+            }
+        }
+        (self.git, self.git_panel) = (parts.git, parts.git_panel);
+        (self.compare, self.pulls, self.tickets) = (parts.compare, parts.pulls, parts.tickets);
+        self.share_repos(cx);
+        self.agent.update(cx, |agent, cx| {
+            agent.set_place(self.git.clone(), self.pulls.clone(), cx)
+        });
+        self.sync_panels(cx);
     }
 
     pub(super) fn turn_to_item(
@@ -451,32 +611,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = match item {
-            Item::Graph(view) => self
-                .folders
-                .iter()
-                .find(|folder| folder.git == view.read(cx).git)
-                .map(|folder| folder.root.clone()),
-            Item::Pull(view) => self
-                .folders
-                .iter()
-                .find(|folder| folder.git == view.read(cx).git)
-                .map(|folder| folder.root.clone()),
-            Item::Ticket(view) => self
-                .folders
-                .iter()
-                .find(|folder| folder.git == view.read(cx).git)
-                .map(|folder| folder.root.clone()),
-            Item::Api(view) => self
+        let git = match item {
+            Item::Graph(view) => Some(view.read(cx).git.clone()),
+            Item::Pull(view) => Some(view.read(cx).git.clone()),
+            Item::Ticket(view) => Some(view.read(cx).git.clone()),
+            _ => None,
+        };
+        if let Some(git) = git {
+            let place = self.folders.iter().find_map(|folder| {
+                if folder.git == git {
+                    return Some((folder.root.clone(), None));
+                }
+                let inner = folder.inner.iter().find(|one| one.parts.git == git)?;
+                Some((folder.root.clone(), Some(inner.root.clone())))
+            });
+            match place {
+                Some((root, Some(inner))) => self.enter_inner(&root, inner, window, cx),
+                Some((root, None)) => self.turn(&root, None, window, cx),
+                None => {}
+            }
+            return;
+        }
+        if let Item::Api(view) = item {
+            let folder = self
                 .folders
                 .iter()
                 .find(|folder| folder.api == view.read(cx).store)
-                .map(|folder| folder.root.clone()),
-            Item::Diff(view) => self.folder_of(&view.read(cx).path),
-            _ => item.path(cx).and_then(|path| self.folder_of(&path)),
+                .map(|folder| folder.root.clone());
+            if let Some(root) = folder {
+                self.turn_to(&root, window, cx);
+            }
+            return;
+        }
+        let path = match item {
+            Item::Diff(view) => Some(view.read(cx).path.clone()),
+            _ => item.path(cx),
         };
-        if let Some(root) = root {
-            self.turn_to(&root, window, cx);
+        if let Some(path) = path {
+            self.work_at(&path, window, cx);
         }
     }
 
@@ -546,7 +718,7 @@ impl Workspace {
             return;
         };
         self.pilot.stop();
-        let (git, api) = (self.folders[at].git.clone(), self.folders[at].api.clone());
+        let (gits, api) = (self.folders[at].gits(), self.folders[at].api.clone());
         let paths: Vec<_> = self
             .all_items()
             .filter_map(|item| item.path(cx))
@@ -557,9 +729,9 @@ impl Workspace {
                 json!({ "tabs": paths, "active": 0 })
         });
         let mine = |this: &Self, item: &Item, cx: &App| match item {
-            Item::Graph(view) => view.read(cx).git == git,
-            Item::Pull(view) => view.read(cx).git == git,
-            Item::Ticket(view) => view.read(cx).git == git,
+            Item::Graph(view) => gits.contains(&view.read(cx).git),
+            Item::Pull(view) => gits.contains(&view.read(cx).git),
+            Item::Ticket(view) => gits.contains(&view.read(cx).git),
             Item::Api(view) => view.read(cx).store == api,
             Item::Diff(view) => this
                 .folder_of(&view.read(cx).path)
@@ -596,7 +768,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.folders.len() < 2 {
+        let repos = if remove {
+            Vec::new()
+        } else {
+            self.repo_entries()
+        };
+        if self.folders.len() < 2 && repos.is_empty() {
             return self.toast("There is only one project in this window", false, cx);
         }
         let entries = self
@@ -613,11 +790,12 @@ impl Workspace {
                         if remove {
                             this.remove_folder(root.clone(), window, cx)
                         } else {
-                            this.turn_to(&root, window, cx)
+                            this.turn(&root, None, window, cx)
                         }
                     },
                 )
-            });
+            })
+            .chain(repos);
         let all = remove.then(|| {
             Entry::new(
                 IconName::Close,
@@ -654,7 +832,7 @@ impl Workspace {
                     .enumerate()
                     .map(|(ix, (folder, label))| {
                         let root = folder.root.clone();
-                        let changed = folder.git.read(cx).status.entries.len();
+                        let changed = folder.shown_git().read(cx).status.entries.len();
                         Button::new(
                             ("folder-choice", ix),
                             if changed > 0 && self.panel == Panel::Git {
@@ -688,21 +866,28 @@ impl Workspace {
             return;
         };
         let root = self.folders[at].root.clone();
-        let listed = search::list_files(root.clone(), cx);
+        let exclude = settings::of(&root, "exclude", cx);
+        let hidden = search::excluded(&root, &exclude);
+        self.folders[at].exclude = exclude;
+        self.folders[at].watched = false;
+        self.folders[at].listing = Some(self.list(&root, cx));
+        let (sender, mut events) = unbounded::<notify::Event>();
         let own = root.clone();
-        self.folders[at].listing = Some(cx.spawn(async move |this, cx| {
-            let files = listed.await;
-            this.update(cx, |this, _| {
-                if let Some(folder) = this.folders.iter_mut().find(|folder| folder.root == own) {
-                    folder.files = Arc::new(files);
+        let watched = git::query(cx, move || Eyes::new(&own, sender));
+        self.folders[at].watcher = Some(cx.spawn(async move |this, cx| {
+            let Some(eyes) = watched.await else {
+                return;
+            };
+            let whole = eyes.whole;
+            let eyes = Arc::new(std::sync::Mutex::new(eyes));
+            this.update(cx, |this, cx| {
+                if let Some(at) = this.folders.iter().position(|one| one.root == root) {
+                    this.folders[at].watched = whole;
+                    this.folders[at].eyes = Some(eyes.clone());
+                    this.watch_repos(at, cx);
                 }
             })
             .ok();
-        }));
-        let (sender, mut events) = unbounded::<notify::Event>();
-        let watched = git::query(cx, move || watch(&root, sender));
-        self.folders[at].watcher = Some(cx.spawn(async move |this, cx| {
-            let _watcher = watched.await;
             while let Some(event) = events.next().await {
                 let mut batch = vec![event];
                 cx.background_executor()
@@ -711,14 +896,79 @@ impl Workspace {
                 while let Ok(event) = events.try_recv() {
                     batch.push(event);
                 }
-                if this
-                    .update(cx, |this, cx| this.disk_changed(batch, cx))
-                    .is_err()
-                {
+                let (own, hidden, eyes) = (root.clone(), hidden.clone(), eyes.clone());
+                let (fresh, batch) = cx
+                    .background_spawn(async move {
+                        let fresh = eyes
+                            .lock()
+                            .ok()
+                            .and_then(|mut eyes| eyes.renew(&own, &hidden, &batch));
+                        (fresh, batch)
+                    })
+                    .await;
+                let told = this.update(cx, |this, cx| {
+                    this.renew_list(&root, fresh, cx);
+                    this.disk_changed(batch, cx);
+                });
+                if told.is_err() {
                     break;
                 }
             }
         }));
+    }
+
+    fn list(&self, root: &Arc<Path>, cx: &mut Context<Self>) -> Task<()> {
+        let listed = search::list_files(root.clone(), cx);
+        let own = root.clone();
+        cx.spawn(async move |this, cx| {
+            let files = listed.await;
+            let (files, kinds) = cx
+                .background_spawn(async move {
+                    let kinds = crate::language::commands::present(files.iter());
+                    (files, kinds)
+                })
+                .await;
+            this.update(cx, |this, _| {
+                if let Some(folder) = this.folders.iter_mut().find(|folder| folder.root == own) {
+                    (folder.files, folder.kinds) = (Arc::new(files), kinds);
+                    folder.listing = None;
+                }
+            })
+            .ok();
+        })
+    }
+
+    fn renew_list(&mut self, root: &Arc<Path>, fresh: Option<eyes::Fresh>, cx: &mut Context<Self>) {
+        let Some(at) = self.folders.iter().position(|one| one.root == *root) else {
+            return;
+        };
+        match fresh {
+            Some(fresh) if fresh.is_empty() => {}
+            Some(fresh) if self.folders[at].listing.is_none() => {
+                let folder = &mut self.folders[at];
+                let found = crate::language::commands::present(fresh.found.iter());
+                folder.kinds.extend(found);
+                fresh.apply(Arc::make_mut(&mut folder.files));
+            }
+            _ => self.folders[at].listing = Some(self.list(root, cx)),
+        }
+    }
+
+    pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let roots: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|folder| folder.exclude != settings::of(&folder.root, "exclude", cx))
+            .map(|folder| folder.root.clone())
+            .collect();
+        for root in roots {
+            self.index(&root, cx);
+        }
+        let depth = settings::get("inner_repos", cx).as_u64().unwrap_or(0);
+        if std::mem::replace(&mut self.depth, depth) != depth {
+            let roots: Vec<_> = self.folders.iter().map(|one| one.root.clone()).collect();
+            roots.iter().for_each(|root| self.survey(root, cx));
+        }
     }
 }
 

@@ -400,8 +400,7 @@ impl Workspace {
                 this.update(cx, |this, cx| {
                     this.drop_draft(&editor, cx);
                     let place = this
-                        .owner_of(&path)
-                        .map(|folder| (folder.lsp.clone(), folder.git.clone()))
+                        .parts_of(&path)
                         .or(this.lsp.clone().map(|lsp| (lsp, this.git.clone())));
                     editor.update(cx, |editor, cx| {
                         if let Some((lsp, git)) = place {

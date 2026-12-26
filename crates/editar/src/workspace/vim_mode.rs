@@ -36,13 +36,9 @@ impl Workspace {
                     .chain([PathBuf::from(name)])
                     .find(|path| path.is_file());
                 let found = found.or_else(|| {
-                    Some(
-                        self.locate(
-                            self.file_list()
-                                .iter()
-                                .find(|file| file.ends_with(&format!("/{name}")))?,
-                        ),
-                    )
+                    let (files, end) = (self.file_list(), format!("/{name}"));
+                    let at = files.names().position(|file| file.ends_with(&end))?;
+                    Some(self.locate(&files.get(at)?))
                 });
                 match found {
                     Some(path) => self.open(path, None, window, cx),

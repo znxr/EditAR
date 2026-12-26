@@ -18,6 +18,25 @@ use crate::{
 
 gpui::actions!(git_panel, [CommitChanges]);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Job {
+    Commit,
+    CommitAndPush,
+    Amend,
+    Write,
+    Split,
+    Push,
+    Pull,
+    Fetch,
+    Stash,
+    UndoCommit,
+    StageAll,
+    UnstageAll,
+    StageFile,
+    UnstageFile,
+    DiscardFile,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Section {
     Conflicts,
@@ -62,6 +81,8 @@ struct Planned {
 }
 
 pub struct GitPanel {
+    pub place: Option<SharedString>,
+    pub repos: Option<(SharedString, usize)>,
     git: Entity<Git>,
     message: Entity<TextInput>,
     rows: Vec<Row>,
@@ -100,6 +121,8 @@ impl GitPanel {
             cx.observe_global::<settings::Settings>(|this, cx| this.load(cx)),
         ];
         let mut this = Self {
+            place: None,
+            repos: None,
             git,
             message,
             rows: Vec::new(),
@@ -261,6 +284,74 @@ impl GitPanel {
         });
         self.git
             .update(cx, |git, cx| git.act_with(label, commands, Some(then), cx));
+    }
+
+    pub fn run(
+        &mut self,
+        job: Job,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let git = self.git.read(cx);
+        if git.root.is_none() {
+            return Err("Choose a repository first");
+        }
+        if git.busy.is_some() {
+            return Err("Git is still working on the last step");
+        }
+        let entry = path.and_then(|path| {
+            let mut entries = git.status.entries.iter();
+            entries.find(|entry| entry.path == path).cloned()
+        });
+        let alone = matches!(job, Job::StageFile | Job::UnstageFile | Job::DiscardFile);
+        if alone && entry.is_none() {
+            return Err("This file has no changes");
+        }
+        let entry = entry.unwrap_or_default();
+        match job {
+            Job::Commit | Job::CommitAndPush if !self.can_commit(cx) => {
+                return Err(if self.has(Section::Conflicts) {
+                    "Solve the conflicts first"
+                } else if self.has(Section::Staged) || self.has(Section::Changes) {
+                    "Write the commit message first"
+                } else {
+                    "Nothing to commit"
+                });
+            }
+            Job::Commit => self.commit(After::Nothing, cx),
+            Job::CommitAndPush => self.commit(After::Push, cx),
+            Job::Amend => self.toggle_amend(cx),
+            Job::Write | Job::Split => self.write(job == Job::Split, None, window, cx),
+            Job::Push => match &git.status.upstream {
+                Some(_) => self.act("Pushed", &[&["push"]], cx),
+                None => {
+                    let branch = git.status.branch.clone();
+                    self.act(
+                        "Published",
+                        &[&["push", "--set-upstream", "origin", &branch]],
+                        cx,
+                    )
+                }
+            },
+            Job::Pull => self.act("Pulled", &[&["pull", "--ff-only"]], cx),
+            Job::Fetch => self.git.update(cx, |git, cx| git.fetch(cx)),
+            Job::Stash => self.act("Stashed", &[&["stash", "push", "--include-untracked"]], cx),
+            Job::UndoCommit => self.act(
+                "Last commit undone, its changes are staged",
+                &[&["reset", "--soft", "HEAD~1"]],
+                cx,
+            ),
+            Job::StageAll => self.act("Staged", &[&["add", "-A"]], cx),
+            Job::UnstageAll => self.act("Unstaged", &[&["reset", "--quiet"]], cx),
+            Job::StageFile => self.act("Staged", &[&["add", "-A", "--", &entry.path]], cx),
+            Job::UnstageFile => self.unstage(&[&entry.path], cx),
+            Job::DiscardFile if entry.unstaged.is_none() => {
+                return Err("Everything in this file is staged");
+            }
+            Job::DiscardFile => self.discard(&entry, window, cx),
+        }
+        Ok(())
     }
 
     fn files(&self, staged: bool, cx: &App) -> Vec<Entry> {
@@ -1547,7 +1638,7 @@ impl GitPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.act("Pushed", &[&["push"]], cx))),
                 )
             })
-            .when(remote && publish, |this| {
+            .when(remote && publish && !status.branch.is_empty(), |this| {
                 this.child(
                     count(
                         "Publish".into(),
@@ -1783,11 +1874,18 @@ fn more_menu(menu: ContextMenu, git: &Entity<Git>) -> ContextMenu {
 
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let choice = self
+            .repos
+            .clone()
+            .map(|(name, others)| workspace::RepoChoice { name, others });
         if self.git.read(cx).root.is_none() {
-            return EmptyState::new(
+            let empty = EmptyState::new(
                 IconName::GitBranch,
                 "No repository",
-                "Open a folder inside a Git repository.",
+                self.place.as_ref().map_or(
+                    "Open a folder inside a Git repository.".to_string(),
+                    |place| format!("{place} does not use Git yet."),
+                ),
             )
             .action(
                 Button::new("git-init", "Initialize repository")
@@ -1797,18 +1895,30 @@ impl Render for GitPanel {
                             workspace.init_repository(cx)
                         })
                     }),
-            )
-            .into_any_element();
+            );
+            return v_flex()
+                .size_full()
+                .when(choice.is_some(), |this| {
+                    this.child(SectionHeader::new("").lead(choice))
+                })
+                .child(div().flex_1().min_h_0().child(empty))
+                .into_any_element();
         }
         let label = match (self.amend, self.has(Section::Staged)) {
             (true, _) => "Amend commit",
             (_, true) => "Commit staged",
             _ => "Commit all",
         };
+        let label = match &self.place {
+            Some(place) => format!("{label} in {place}"),
+            None => label.into(),
+        };
         let ready = self.can_commit(cx);
-        let clean = !(self.has(Section::Staged)
-            || self.has(Section::Changes)
-            || self.has(Section::Conflicts));
+        let known = !self.git.read(cx).status.branch.is_empty();
+        let clean = known
+            && !(self.has(Section::Staged)
+                || self.has(Section::Changes)
+                || self.has(Section::Conflicts));
         let menu_git = self.git.clone();
         let weak = cx.entity().downgrade();
         let count = self.rows.len();
@@ -1816,6 +1926,7 @@ impl Render for GitPanel {
             .size_full()
             .child(
                 SectionHeader::new("SOURCE CONTROL")
+                    .lead(choice)
                     .action(
                         IconButton::new("git-tree", IconName::ListTree)
                             .size(ButtonSize::Compact)

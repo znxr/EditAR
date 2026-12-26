@@ -247,7 +247,8 @@ impl Debugger {
     fn render_row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let item = ListItem::new(("debug-row", ix))
             .skip_focus()
-            .selected(ix == self.selected[0]);
+            .selected(ix == self.selected[0])
+            .in_list(&self.focus[0]);
         let small = |text: SharedString| Label::new(text).size(LabelSize::Small).truncate();
         let place = |path: &Path, line: usize| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -355,6 +356,7 @@ impl Debugger {
             .skip_focus()
             .depth(node.depth)
             .selected(ix == self.selected[1])
+            .in_list(&self.focus[1])
             .toggle((node.reference > 0).then_some(node.open))
             .when(watch.is_some(), |item| {
                 item.start_slot(

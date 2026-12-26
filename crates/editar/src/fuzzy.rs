@@ -1,6 +1,20 @@
+fn is_inside(query: &str, text: &str) -> bool {
+    if !query.is_ascii() || !text.is_ascii() {
+        return true;
+    }
+    let mut left = text.bytes();
+    query
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .all(|wanted| left.any(|byte| byte.eq_ignore_ascii_case(&wanted)))
+}
+
 pub fn score(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
     if query.is_empty() {
         return Some((0, Vec::new()));
+    }
+    if !is_inside(query, text) {
+        return None;
     }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let name = text.rfind('/').map_or(0, |ix| ix + 1);

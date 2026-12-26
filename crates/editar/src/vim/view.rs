@@ -91,6 +91,7 @@ const MENU: &[(&str, &str, &str)] = &[
     ("x", "workspace::ShowProblems", "Problems"),
     ("a", "workspace::AskAgent", "Ask the agent"),
     ("?", "vim::Help", "Every Vim key"),
+    ("m", "workspace::OpenMenu", "Menu of what is selected"),
     ("bd", "workspace::CloseTab", "Close this tab"),
     ("bo", "workspace::CloseOthers", "Close the others"),
     ("bn", "workspace::NextTab", "Next"),
@@ -106,15 +107,31 @@ const MENU: &[(&str, &str, &str)] = &[
     ("fn", "workspace::NewFile", "New"),
     ("fp", "workspace::OpenRecent", "Open another project"),
     ("fy", "workspace::CopyPath", "Copy its path"),
+    ("fc", "workspace::CreateFile", "New one next to this"),
+    ("fR", "workspace::RenameFile", "Rename"),
+    ("fD", "workspace::TrashFile", "Move to the trash"),
     ("gg", "workspace::ShowGit", "Changes"),
     ("gl", "workspace::OpenGraph", "Graph"),
     ("gb", "workspace::SwitchBranch", "Switch branch"),
+    ("gs", "workspace::SwitchRepository", "Switch repository"),
+    (
+        "gn",
+        "workspace::NextRepository",
+        "Next repository with changes",
+    ),
     ("gh", "workspace::FileHistory", "History of this file"),
     (
         "gd",
         "workspace::DiffWithHead",
         "Compare with the last commit",
     ),
+    ("gc", "workspace::Commit", "Commit"),
+    ("gm", "workspace::WriteCommit", "Write the message with AI"),
+    ("gp", "workspace::Push", "Push"),
+    ("gP", "workspace::Pull", "Pull"),
+    ("gf", "workspace::Fetch", "Fetch"),
+    ("gA", "workspace::StageAll", "Stage everything"),
+    ("gU", "workspace::UnstageAll", "Unstage everything"),
     ("ga", "editor::StageChange", "Stage this change"),
     ("gr", "editor::RevertChange", "Undo this change"),
     ("uz", "workspace::ToggleFocusMode", "Focus mode"),
@@ -649,6 +666,7 @@ fn elsewhere(stack: &[KeyContext], key: &str, window: &mut Window, cx: &mut App)
         }
         match key {
             ":" => return action("workspace::OpenPalette", window, cx),
+            "m" => return action("workspace::OpenMenu", window, cx),
             "i" | "/" if within("ApiPanel") || within("GitGraph") || within("Explorer") => {
                 arrow("tab", window, cx);
                 return true;

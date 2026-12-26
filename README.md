@@ -79,8 +79,9 @@ filters. Create a ticket, start its branch, see its pull requests, change who do
 comment with mentions.
 
 **Work with several projects.** One window holds as many projects as you want, each with its
-own Git, servers, search and API requests. Folders on another computer open over SSH, and
-folders in a running container too.
+own Git, servers, search and API requests. Or open the folder that holds them all: EditAR
+finds the repositories inside and follows the file you are in. Folders on another computer
+open over SSH, and folders in a running container too.
 
 **Everything around the code.** Terminal with tabs and splits, API client, Docker containers,
 Markdown preview with math and diagrams, image viewer, forms for `.env`, JSON, YAML and TOML

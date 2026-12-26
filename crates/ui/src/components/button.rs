@@ -272,6 +272,8 @@ impl RenderOnce for Button {
             .child(div().whitespace_nowrap().map(|this| {
                 if self.spread {
                     this.flex_1().min_w_0().ellipsis(self.label)
+                } else if self.full_width {
+                    this.min_w_0().ellipsis(self.label)
                 } else {
                     this.child(self.label)
                 }

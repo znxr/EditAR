@@ -4,6 +4,31 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.6] - 2026-12-26
+
+### New
+
+- **Open the folder where you keep all your projects.** EditAR finds the Git repositories inside it, also the ones you clone later, and shows first the ones with something pending. Source control, the branch and the marks in the editor follow the file you are in, and the name on top of source control opens a list to search and switch. From the keyboard, Ctrl+K R picks a repository and Ctrl+K G goes to the next one with changes (Cmd+K on macOS); with Vim keys, Space g s and Space g n. Thanks to @sergiomontesa for the idea ([#2](https://github.com/znxr/EditAR/issues/2)).
+- **Use Git without the mouse.** Commit, push, pull, fetch, stage, discard, stash and undo the last commit are in the command palette, and the common ones under Space g with Vim keys. So are renaming, duplicating or trashing the open file, starting or switching chats, and creating pull requests or API requests.
+- **Open the right-click menu of what is selected from the keyboard** with Shift+F10 or the menu key, or with m in the lists when you use Vim keys.
+- **Images in the chat open in front**, also when the chat fills the window. Right click them to open them with another app, find them in their folder or copy them.
+
+### Better
+
+- Big folders are lighter: a new or deleted file updates only its own place in the list, and Go to file opens without copying it.
+- Language servers start in the project of each file. In a folder with many projects only the last three you used keep running, and you can change that number in Settings. If your computer runs low on memory, only the ones of the project you are in stay on.
+
+### Fixed
+
+- Slash commands such as /compact or /remote-control work also when a file is open: the file was sent along and the agent read the command as plain text. /clear starts a new chat.
+- Compacting a conversation tells you when it finishes and how much it freed.
+- When comparing with a branch, the arrows keep moving through the list after opening a file.
+- With several projects open, the number on the source control icon counts only the one you chose.
+- Pressing Enter right after typing in Go to file waits for the result instead of opening another file.
+- In very large projects, typing fast in Go to file no longer makes it wait for searches you already left behind.
+- The branch and the changes show up also while something keeps writing files, such as a build.
+- Language servers that were busy could stay open after being stopped.
+
 ## [0.1.5] - 2026-12-25
 
 ### New

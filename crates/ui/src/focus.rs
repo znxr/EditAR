@@ -1,12 +1,50 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, Bounds, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, KeyboardButton,
-    KeyboardClickEvent, ParentElement, Pixels, Styled, Window, canvas, div, px,
+    App, Bounds, ClickEvent, Div, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyboardButton, KeyboardClickEvent, ParentElement, Pixels, Point, Styled, WeakFocusHandle,
+    Window, canvas, div, px,
 };
 use theme::ActiveTheme;
 
+use crate::{ContextMenuBuilder, deploy_context_menu};
+
 gpui::actions!(focus, [FocusNext, FocusPrevious, Press]);
+
+#[derive(Default)]
+struct MenuSpots(Vec<(WeakFocusHandle, Point<Pixels>, ContextMenuBuilder)>);
+
+impl Global for MenuSpots {}
+
+pub fn menu_spot(handle: &FocusHandle, menu: ContextMenuBuilder) -> impl IntoElement + use<> {
+    let handle = handle.downgrade();
+    canvas(
+        move |bounds, _, cx| {
+            let spots = &mut cx.default_global::<MenuSpots>().0;
+            spots.retain(|(one, ..)| *one != handle && one.upgrade().is_some());
+            spots.push((handle, bounds.origin, menu));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .left_0()
+    .bottom_0()
+    .size_0()
+}
+
+pub fn open_focused_menu(window: &mut Window, cx: &mut App) -> bool {
+    let spot = window.focused(cx).and_then(|focused| {
+        let spots = &cx.try_global::<MenuSpots>()?.0;
+        let spot = spots.iter().find(|(one, ..)| *one == focused)?;
+        Some((spot.1, spot.2.clone()))
+    });
+    let Some((at, menu)) = spot else {
+        return false;
+    };
+    let at = at + gpui::point(px(12.), px(0.));
+    deploy_context_menu(at, window, cx, |list, window, cx| menu(list, window, cx));
+    true
+}
 
 pub struct FocusStop {
     pub focused: bool,

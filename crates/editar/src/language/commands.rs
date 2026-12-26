@@ -113,9 +113,8 @@ fn kind_title(kind: &str) -> Option<String> {
     Some(known.into())
 }
 
-fn present(files: &[String]) -> HashSet<&'static str> {
+pub fn present<'a>(files: impl Iterator<Item = &'a String>) -> HashSet<&'static str> {
     let ends: HashSet<&str> = files
-        .iter()
         .map(|file| file.rsplit('/').next().unwrap_or(file))
         .map(|name| {
             name.trim_start_matches('.').find('.').map_or(name, |at| {
@@ -137,7 +136,7 @@ impl Workspace {
         let path = self.active_path(cx);
         let editor = self.active_editor();
         let language = editor.as_ref().map(|editor| editor.read(cx).buffer.lang.id);
-        let mut inside = present(&self.file_list());
+        let mut inside = self.file_kinds();
         inside.extend(language);
         let mut out = Vec::new();
         if let Some(path) = &path {
@@ -420,7 +419,7 @@ mod tests {
             "x/.prettierrc.json",
         ]
         .map(String::from);
-        let found = present(&files);
+        let found = present(files.iter());
         assert!(
             found.contains("blade") && found.contains("php") && found.contains("json"),
             "{found:?}"

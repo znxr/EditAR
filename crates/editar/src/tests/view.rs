@@ -162,7 +162,8 @@ impl Tests {
         };
         let item = ListItem::new(("test-row", ix))
             .skip_focus()
-            .selected(ix == self.selected);
+            .selected(ix == self.selected)
+            .in_list(&self.focus);
         let Some(at) = test else {
             let path = Path::new(file.shown.as_ref());
             let name = path.file_name().unwrap_or_default().to_string_lossy();

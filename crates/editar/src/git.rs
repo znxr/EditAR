@@ -95,7 +95,7 @@ fn launch(
     Err(text.trim().to_string())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub path: String,
     pub original: Option<String>,
@@ -113,7 +113,7 @@ pub struct Status {
     pub entries: Vec<Entry>,
 }
 
-fn parse_status(text: &str) -> Status {
+pub fn parse_status(text: &str) -> Status {
     let mut status = Status::default();
     let mut records = text.split('\0');
     while let Some(record) = records.next() {
@@ -349,9 +349,11 @@ pub struct Git {
     pub recent: Vec<Commit>,
     fetched: Instant,
     auto_fetch: Option<Task<()>>,
+    pub resting: bool,
     pub busy: Option<SharedString>,
     pub doing: Option<&'static str>,
     generation: usize,
+    stale: bool,
     refresh: Option<Task<()>>,
 }
 
@@ -368,9 +370,11 @@ impl Git {
             recent: Vec::new(),
             fetched: Instant::now(),
             auto_fetch: None,
+            resting: false,
             busy: None,
             doing: None,
             generation: 0,
+            stale: false,
             refresh: None,
         };
         if let Some(folder) = folder {
@@ -392,9 +396,13 @@ impl Git {
             let found = found.await;
             this.update(cx, |this, cx| {
                 let (root, web) = found.unzip();
+                if this.root.is_some() && this.root != root {
+                    this.status = Default::default();
+                }
                 this.root = root;
                 this.web = web.flatten();
-                this.status = Default::default();
+                this.generation += 1;
+                this.refresh = None;
                 cx.emit(GitEvent::Changed);
                 cx.notify();
                 this.refresh(cx);
@@ -420,7 +428,7 @@ impl Git {
         let Some(root) = self
             .root
             .clone()
-            .filter(|_| due && self.web.is_some() && self.busy.is_none())
+            .filter(|_| due && !self.resting && self.web.is_some() && self.busy.is_none())
         else {
             return;
         };
@@ -472,12 +480,16 @@ impl Git {
         let Some(root) = self.root.clone() else {
             return;
         };
-        self.generation += 1;
+        if self.refresh.is_some() {
+            self.stale = true;
+            return;
+        }
         let generation = self.generation;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
+            this.update(cx, |this, _| this.stale = false).ok();
             let loaded = cx
                 .background_spawn(async move {
                     let status = run(
@@ -516,9 +528,14 @@ impl Git {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.generation == generation
-                    && let Ok((status, stats, stashes, recent, doing)) = loaded
-                {
+                if this.generation != generation {
+                    return;
+                }
+                this.refresh = None;
+                if std::mem::take(&mut this.stale) {
+                    this.refresh(cx);
+                }
+                if let Ok((status, stats, stashes, recent, doing)) = loaded {
                     this.status = status;
                     this.stats = stats;
                     this.stashes = stashes;

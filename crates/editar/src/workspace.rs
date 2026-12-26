@@ -85,8 +85,13 @@ mod center;
 mod chrome;
 mod closing;
 pub mod crew;
+mod eyes;
 pub mod folders;
+mod handy;
 pub mod history;
+mod inner;
+use crate::git::panel::Job;
+pub use inner::RepoChoice;
 mod layout;
 mod panes;
 mod pickers;
@@ -147,6 +152,40 @@ gpui::actions!(
         OpenGraph,
         FileHistory,
         SwitchBranch,
+        SwitchRepository,
+        NextRepository,
+        Commit,
+        CommitAndPush,
+        AmendCommit,
+        WriteCommit,
+        SplitCommits,
+        Push,
+        Pull,
+        Fetch,
+        StageAll,
+        UnstageAll,
+        StageFile,
+        UnstageFile,
+        DiscardFile,
+        StashChanges,
+        ApplyStash,
+        DeleteStash,
+        UndoCommit,
+        NewPull,
+        CreateFile,
+        CreateFolder,
+        RenameFile,
+        DuplicateFile,
+        TrashFile,
+        ShowInFolder,
+        CopyRelativePath,
+        OpenTerminalHere,
+        NewChat,
+        SwitchChat,
+        AttachFiles,
+        StopAgent,
+        NewRequest,
+        OpenMenu,
         OpenSettings,
         OpenSettingsFile,
         SelectTheme,
@@ -498,6 +537,11 @@ pub struct Workspace {
     pinned: usize,
     update_open: bool,
     asking_trust: bool,
+    restoring: bool,
+    depth: u64,
+    thrift: Option<Task<()>>,
+    repo_at: usize,
+    repo_scroll: gpui::UniformListScrollHandle,
     active: usize,
     closed: Vec<PathBuf>,
     recent: VecDeque<PathBuf>,
@@ -660,12 +704,13 @@ impl Workspace {
                 }
                 this.pressed = None;
                 let on = window.is_window_active();
-                for folder in &this.folders {
-                    folder.lsp.update(cx, |lsp, cx| lsp.focused(on, cx));
+                for lsp in this.servers() {
+                    lsp.update(cx, |lsp, cx| lsp.focused(on, cx));
                 }
             }),
             cx.observe_global::<settings::Settings>(|this, cx| {
                 this.pilot_settle(cx);
+                this.settings_changed(cx);
                 this.find_assigned(cx);
                 this.left_width = width("sidebar_width", cx);
                 this.right_width = width("agent_width", cx);
@@ -703,6 +748,11 @@ impl Workspace {
             pinned: 0,
             update_open: false,
             asking_trust: false,
+            restoring: false,
+            depth: settings::get("inner_repos", cx).as_u64().unwrap_or(0),
+            thrift: None,
+            repo_at: 0,
+            repo_scroll: Default::default(),
             active: 0,
             closed: Vec::new(),
             recent: VecDeque::new(),
@@ -793,7 +843,12 @@ impl Workspace {
         self.turn_to(&root, window, cx);
         let restore = settings::flag("restore_tabs", cx);
         if restore {
+            self.restoring = true;
             self.restore_panes(&session, window, cx);
+            self.restoring = false;
+            if let Some(item) = self.items.get(self.active).cloned() {
+                self.turn_to_item(&item, window, cx);
+            }
         }
         self.recover(window, cx);
         folders::note_recent(&root);
@@ -810,10 +865,6 @@ impl Workspace {
                 .extension()
                 .is_some_and(|extension| extension == "lock")
         };
-        let events: Vec<_> = events
-            .into_iter()
-            .filter(|event| !event.kind.is_access())
-            .collect();
         let paths: HashSet<PathBuf> = events
             .iter()
             .flat_map(|event| event.paths.iter().cloned())
@@ -823,15 +874,7 @@ impl Workspace {
             return;
         }
         remote::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
-        let structural = events.iter().any(|event| {
-            let moved = event.kind.is_create()
-                || event.kind.is_remove()
-                || matches!(
-                    event.kind,
-                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                );
-            moved && event.paths.iter().any(|path| !inside_git(path))
-        });
+        let structural = events.iter().any(eyes::is_structural);
         if structural {
             self.explorer
                 .update(cx, |explorer, cx| explorer.refresh(cx));
@@ -844,13 +887,7 @@ impl Workspace {
             .filter(|root| paths.iter().any(|path| path.starts_with(root)))
             .collect::<Vec<_>>()
         {
-            if structural {
-                self.index(&root, cx);
-            }
-            if let Some(folder) = self.folders.iter().find(|folder| folder.root == root) {
-                folder.git.update(cx, |git, cx| git.refresh(cx));
-                folder.lsp.read(cx).files_changed(&events);
-            }
+            self.folder_changed(&root, &paths, &events, cx);
         }
         if structural {
             self.find_runs(cx);
@@ -860,7 +897,7 @@ impl Workspace {
     fn refresh_git(&self, cx: &mut Context<Self>) {
         self.folders
             .iter()
-            .for_each(|folder| folder.git.update(cx, |git, cx| git.refresh(cx)));
+            .for_each(|folder| folder.shown_git().update(cx, |git, cx| git.refresh(cx)));
     }
 
     pub fn reload_editors(&mut self, paths: Option<&HashSet<PathBuf>>, cx: &mut Context<Self>) {
@@ -899,6 +936,7 @@ impl Workspace {
         for root in self
             .folders
             .iter()
+            .filter(|folder| !folder.watched)
             .map(|folder| folder.root.clone())
             .collect::<Vec<_>>()
         {
@@ -908,7 +946,7 @@ impl Workspace {
     }
 
     pub fn init_repository(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.near_root() else {
             return;
         };
         match git::run(&root, &["init"]) {
@@ -1009,6 +1047,15 @@ impl Workspace {
         self.keep(self.spot(cx));
     }
 
+    pub fn show_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_chat(cx);
+        self.open(path, None, window, cx);
+    }
+
+    pub fn leave_chat(&self, cx: &mut Context<Self>) {
+        self.talker().update(cx, |agent, _| agent.zoomed = false);
+    }
+
     pub fn open(
         &mut self,
         path: PathBuf,
@@ -1018,9 +1065,7 @@ impl Workspace {
     ) {
         self.note(cx);
         let path = crate::os::real(&path).unwrap_or(path);
-        if let Some(root) = self.folder_of(&path) {
-            self.turn_to(&root, window, cx);
-        }
+        self.work_at(&path, window, cx);
         let found = self
             .items
             .iter()
@@ -1066,9 +1111,9 @@ impl Workspace {
 
     fn build_editor(&self, path: PathBuf, text: &str, cx: &mut Context<Self>) -> Entity<Editor> {
         let (lsp, git) = self
-            .owner_of(&path)
-            .map_or((self.lsp.clone(), self.git.clone()), |folder| {
-                (Some(folder.lsp.clone()), folder.git.clone())
+            .parts_of(&path)
+            .map_or((self.lsp.clone(), self.git.clone()), |(lsp, git)| {
+                (Some(lsp), git)
             });
         let editor = cx.new(|cx| Editor::new(Some(path), text, lsp, git, cx));
         forms::attach(&editor, cx);
@@ -1241,7 +1286,7 @@ impl Workspace {
             .map(|(folder, name)| report::Project {
                 name,
                 root: folder.root.to_path_buf(),
-                web: folder.git.read(cx).web.clone(),
+                web: folder.shown_git().read(cx).web.clone(),
             })
             .collect();
         let git = self.git.clone();
@@ -1747,9 +1792,7 @@ impl Workspace {
             self.activate(ix, window, cx);
             return;
         }
-        if let Some(root) = self.folder_of(&path) {
-            self.turn_to(&root, window, cx);
-        }
+        self.work_at(&path, window, cx);
         let root = self
             .git
             .read(cx)
@@ -1868,8 +1911,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(root) = file.as_ref().and_then(|file| self.folder_of(file)) {
-            self.turn_to(&root, window, cx);
+        if let Some(file) = &file {
+            self.work_at(file, window, cx);
         }
         let found = self.items.iter().position(|item| matches!(item, Item::Graph(view) if view.read(cx).file == file && view.read(cx).git == self.git));
         if let Some(ix) = found {
@@ -1948,9 +1991,7 @@ impl Workspace {
     }
 
     pub fn diff_with_head(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(root) = self.folder_of(&path) {
-            self.turn_to(&root, window, cx);
-        }
+        self.work_at(&path, window, cx);
         if let Some(relative) = self.git.read(cx).relative(&path) {
             let left = Side::Object(format!("HEAD:{relative}"));
             self.open_diff(path.clone(), "HEAD", left, Side::Disk(path), window, cx);
@@ -2091,37 +2132,6 @@ fn folder_menu(menu: ContextMenu, folder: &Path) -> ContextMenu {
                 })
             }
         })
-}
-
-fn watch(
-    root: &Path,
-    sender: futures::channel::mpsc::UnboundedSender<notify::Event>,
-) -> Option<notify::RecommendedWatcher> {
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event {
-            let _ = sender.unbounded_send(event);
-        }
-    })
-    .ok()?;
-    if !cfg!(target_os = "linux") {
-        watcher.watch(root, RecursiveMode::Recursive).ok()?;
-        return Some(watcher);
-    }
-    for entry in search::walker(root, ignore::gitignore::Gitignore::empty())
-        .build()
-        .flatten()
-    {
-        if entry.file_type().is_some_and(|kind| kind.is_dir())
-            && watcher
-                .watch(entry.path(), RecursiveMode::NonRecursive)
-                .is_err()
-        {
-            break;
-        }
-    }
-    let _ = watcher.watch(&root.join(".git"), RecursiveMode::NonRecursive);
-    let _ = watcher.watch(&root.join(".git/refs"), RecursiveMode::Recursive);
-    Some(watcher)
 }
 
 fn flatten_symbols(items: &[Value], parent: &str, out: &mut Vec<(String, String, Value)>) {
@@ -2352,6 +2362,40 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Git: Graph", Workflow, OpenGraph;
         "Git: File history", History, FileHistory;
         "Git: Switch or create branch", GitBranch, SwitchBranch;
+        "Git: Switch repository", Folder, SwitchRepository;
+        "Git: Next repository with changes", ArrowRight, NextRepository;
+        "Git: Commit", Check, Commit;
+        "Git: Commit and push", Upload, CommitAndPush;
+        "Git: Amend the last commit", Pencil, AmendCommit;
+        "Git: Write the commit message with AI", Wand, WriteCommit;
+        "Git: Split the changes into several commits with AI", Layers, SplitCommits;
+        "Git: Push", ArrowUp, Push;
+        "Git: Pull", ArrowDown, Pull;
+        "Git: Fetch", Refresh, Fetch;
+        "Git: Stage everything", Plus, StageAll;
+        "Git: Unstage everything", Minus, UnstageAll;
+        "Git: Stage this file", Plus, StageFile;
+        "Git: Unstage this file", Minus, UnstageFile;
+        "Git: Discard the changes of this file", Undo, DiscardFile;
+        "Git: Stash changes", Layers, StashChanges;
+        "Git: Apply a stash", Upload, ApplyStash;
+        "Git: Delete a stash", Trash, DeleteStash;
+        "Git: Undo the last commit", Undo, UndoCommit;
+        "Git: New pull request", GitPullRequest, NewPull;
+        "New file next to this one", FilePlus, CreateFile;
+        "New folder next to this file", FolderPlus, CreateFolder;
+        "Rename this file", Pencil, RenameFile;
+        "Duplicate this file", Copy, DuplicateFile;
+        "Move this file to the trash", Trash, TrashFile;
+        "Show this file in the file manager", FolderOpen, ShowInFolder;
+        "Copy relative path of this file", Copy, CopyRelativePath;
+        "Terminal: Open in the folder of this file", Terminal, OpenTerminalHere;
+        "Agent: New chat", MessageSquarePlus, NewChat;
+        "Agent: Switch chat", MessageSquare, SwitchChat;
+        "Agent: Attach files", Paperclip, AttachFiles;
+        "Agent: Stop", Stop, StopAgent;
+        "API: New request", Send, NewRequest;
+        "Open the menu of what is selected", Ellipsis, OpenMenu;
         "Git: Compare file with HEAD", GitCompare, DiffWithHead;
         "Git: Next change", ArrowDown, editor::NextChange;
         "Git: Previous change", ArrowUp, editor::PreviousChange;
@@ -2475,33 +2519,35 @@ impl Render for Workspace {
         let calm = self.calm.is_some();
         let zoomed = self.right && self.talker().read(cx).zoomed;
         let cached = || StyleRefinement::default().size_full();
-        let left = self.left.then(|| {
-            let view: gpui::AnyView = match self.panel {
-                Panel::Explorer => self.explorer.clone().into(),
-                Panel::Search => self.search.clone().into(),
-                Panel::Git => self.git_panel.clone().into(),
-                Panel::Api => self.api_panel.clone().into(),
-                Panel::Compare => self.compare.clone().into(),
-                Panel::Pulls => self.pulls.clone().into(),
-                Panel::Tickets => self.tickets.clone().into(),
-                Panel::Docker => self.docker.clone().into(),
-            };
-            let choice = self.render_folder_choice(cx);
-            v_flex()
-                .flex_none()
-                .w(self.left_width)
-                .h_full()
-                .overflow_hidden()
-                .bg(colors.surface)
-                .children(choice)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(view.cached(cached())),
-                )
-        });
+        let left =
+            self.left.then(|| {
+                let view: gpui::AnyView = match self.panel {
+                    Panel::Explorer => self.explorer.clone().into(),
+                    Panel::Search => self.search.clone().into(),
+                    Panel::Git => self.git_panel.clone().into(),
+                    Panel::Api => self.api_panel.clone().into(),
+                    Panel::Compare => self.compare.clone().into(),
+                    Panel::Pulls => self.pulls.clone().into(),
+                    Panel::Tickets => self.tickets.clone().into(),
+                    Panel::Docker => self.docker.clone().into(),
+                };
+                let choice = self.render_folder_choice(cx);
+                let repos = self.render_repo_choice(cx);
+                let list = self.render_repo_list(cx);
+                v_flex()
+                    .flex_none()
+                    .w(self.left_width)
+                    .h_full()
+                    .overflow_hidden()
+                    .bg(colors.surface)
+                    .children(choice)
+                    .children(repos)
+                    .child(
+                        div().flex_1().min_h_0().w_full().child(
+                            list.unwrap_or_else(|| view.cached(cached()).into_any_element()),
+                        ),
+                    )
+            });
         let right = self.right.then(|| {
             let view = gpui::AnyView::from(self.talker()).cached(cached());
             v_flex()
@@ -2582,6 +2628,8 @@ impl Render for Workspace {
             .when(!zoomed, |this| this.child(self.render_middle(cx)))
             .children(far);
         let modal = self.modal.as_ref().map(|modal| {
+            let at = modal.view.read(cx).at;
+            let view = div().occlude().child(modal.view.clone());
             div()
                 .id("modal-layer")
                 .absolute()
@@ -2590,13 +2638,20 @@ impl Render for Workspace {
                 .flex_col()
                 .items_center()
                 .pt(relative(0.08))
-                .bg(colors.overlay)
+                .when(at.is_none(), |this| this.bg(colors.overlay))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
                 )
-                .child(div().occlude().child(modal.view.clone()))
+                .child(match at {
+                    Some(at) => gpui::anchored()
+                        .position(at)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(view)
+                        .into_any_element(),
+                    None => view.into_any_element(),
+                })
         });
         let root = div()
             .key_context(if self.debugger.read(cx).is_active() {
@@ -2685,7 +2740,7 @@ impl Render for Workspace {
             ShowTickets => |this, window, cx| this.show_panel(Panel::Tickets, window, cx),
             ShowDocker => |this, window, cx| if docker::enabled(cx) { this.show_panel(Panel::Docker, window, cx) } else { this.toast("Docker was not found. You can turn this on in Settings › Terminal and Docker.", false, cx) },
             OpenFilm => |this, window, cx| this.open_film(window, cx),
-            OpenHunt => |this, window, cx| if let Some(root) = this.root.clone() {
+            OpenHunt => |this, window, cx| if let Some(root) = this.near_root() {
                 this.open_hunt(root.to_path_buf(), window, cx);
             },
             OpenReport => |this, window, cx| this.open_report(false, window, cx),
@@ -2732,6 +2787,40 @@ impl Render for Workspace {
                 this.open_graph(Some(path), window, cx)
             },
             SwitchBranch => |this, window, cx| this.pick_branch(window, cx),
+            SwitchRepository => |this, window, cx| this.pick_repo(None, window, cx),
+            NextRepository => |this, window, cx| this.next_repo(window, cx),
+            Commit => |this, window, cx| this.git_job(Job::Commit, window, cx),
+            CommitAndPush => |this, window, cx| this.git_job(Job::CommitAndPush, window, cx),
+            AmendCommit => |this, window, cx| this.git_job(Job::Amend, window, cx),
+            WriteCommit => |this, window, cx| this.git_job(Job::Write, window, cx),
+            SplitCommits => |this, window, cx| this.git_job(Job::Split, window, cx),
+            Push => |this, window, cx| this.git_job(Job::Push, window, cx),
+            Pull => |this, window, cx| this.git_job(Job::Pull, window, cx),
+            Fetch => |this, window, cx| this.git_job(Job::Fetch, window, cx),
+            StageAll => |this, window, cx| this.git_job(Job::StageAll, window, cx),
+            UnstageAll => |this, window, cx| this.git_job(Job::UnstageAll, window, cx),
+            StageFile => |this, window, cx| this.git_job(Job::StageFile, window, cx),
+            UnstageFile => |this, window, cx| this.git_job(Job::UnstageFile, window, cx),
+            DiscardFile => |this, window, cx| this.git_job(Job::DiscardFile, window, cx),
+            StashChanges => |this, window, cx| this.git_job(Job::Stash, window, cx),
+            ApplyStash => |this, window, cx| this.pick_stash(false, window, cx),
+            DeleteStash => |this, window, cx| this.pick_stash(true, window, cx),
+            UndoCommit => |this, window, cx| this.git_job(Job::UndoCommit, window, cx),
+            NewPull => |this, window, cx| this.new_pull(window, cx),
+            CreateFile => |this, window, cx| this.near_file(|path, window, cx| crate::explorer::create(crate::explorer::home(&path), false, window, cx), window, cx),
+            CreateFolder => |this, window, cx| this.near_file(|path, window, cx| crate::explorer::create(crate::explorer::home(&path), true, window, cx), window, cx),
+            RenameFile => |this, window, cx| this.near_file(crate::explorer::rename, window, cx),
+            DuplicateFile => |this, window, cx| this.near_file(|path, window, cx| crate::explorer::duplicate(&path, window, cx), window, cx),
+            TrashFile => |this, window, cx| this.near_file(crate::explorer::trash, window, cx),
+            ShowInFolder => |this, window, cx| this.near_file(|path, _, _| crate::os::reveal(&path), window, cx),
+            CopyRelativePath => |this, window, cx| this.near_file(|path, window, cx| act(window, cx, move |this, _, cx| { let short = this.shown(&path); actions::copy(short, cx) }), window, cx),
+            OpenTerminalHere => |this, window, cx| this.near_file(|path, window, cx| act(window, cx, move |this, window, cx| this.open_terminal_at(crate::explorer::home(&path), window, cx)), window, cx),
+            NewChat => |this, window, cx| this.show_agent(|agent, _, cx| agent.new_chat(cx), window, cx),
+            SwitchChat => |this, window, cx| this.pick_chat(window, cx),
+            AttachFiles => |this, window, cx| this.show_agent(|agent, window, cx| agent.attach(window, cx), window, cx),
+            StopAgent => |this, window, cx| this.talker().update(cx, |agent, cx| agent.stop(cx)),
+            NewRequest => |this, window, cx| this.new_request(api::ApiStore::blank(), window, cx),
+            OpenMenu => |this, window, cx| this.open_menu(window, cx),
             DiffWithHead => |this, window, cx| if let Some(path) = this.active_editor().and_then(|editor| editor.read(cx).path.clone()) {
                 this.diff_with_head(path, window, cx)
             },
@@ -2755,7 +2844,7 @@ impl Render for Workspace {
             },
             OpenKeymap => |this, window, cx| this.show_settings(Section::Keyboard, window, cx),
             StopServers => |this, _w, cx| if this.root.is_some() {
-                this.folders.iter().for_each(|folder| folder.lsp.update(cx, |lsp, cx| lsp.pause(cx)));
+                this.servers().iter().for_each(|lsp| lsp.update(cx, |lsp, cx| lsp.pause(cx)));
                 this.toast("Language servers stopped. “Restart all” brings them back.", false, cx)
             },
             RunProject => |this, w, cx| { this.start(Wanted::Run, w, cx) },
@@ -2820,7 +2909,7 @@ impl Render for Workspace {
                 let size = window.viewport_size();
                 chrome::copilot_menu(gpui::point(size.width, size.height), window, cx)
             },
-            RestartServers => |this, _w, cx| this.folders.iter().for_each(|folder| folder.lsp.update(cx, |lsp, cx| lsp.restart(cx))),
+            RestartServers => |this, _w, cx| this.servers().iter().for_each(|lsp| lsp.update(cx, |lsp, cx| lsp.restart(cx))),
             ToggleBlame => |_this, _w, cx| settings::toggle("inline_blame", cx),
             ToggleInlayHints => |this, _w, cx| {
                 settings::toggle("inlay_hints", cx);

@@ -314,11 +314,7 @@ impl Workspace {
     }
 
     pub(super) fn pick_project_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folders: Vec<_> = self
-            .folders
-            .iter()
-            .map(|folder| folder.lsp.clone())
-            .collect();
+        let folders = self.servers();
         let none = folders
             .iter()
             .all(|lsp| lsp.read(cx).symbol_sources().is_empty());

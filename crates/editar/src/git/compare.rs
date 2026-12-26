@@ -457,6 +457,8 @@ impl ComparePanel {
             (at as isize + by).clamp(0, files.len() as isize - 1) as usize
         });
         self.open(&files[next].clone(), window, cx);
+        let focus = self.focus.clone();
+        act(window, cx, move |_, window, _| window.focus(&focus));
         if let Some(row) = self
             .rows
             .iter()
@@ -600,6 +602,7 @@ impl ComparePanel {
                     .skip_focus()
                     .depth(depth)
                     .selected(self.selected.as_ref() == Some(&file.path))
+                    .in_list(&self.focus)
                     .start_slot(Icon::new(icon).size(IconSize::Small).color(if seen {
                         Color::Disabled
                     } else {

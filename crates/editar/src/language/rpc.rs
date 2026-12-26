@@ -74,6 +74,12 @@ impl Rpc {
         std::ptr::eq(Arc::as_ptr(&self.0), other.0.as_ptr())
     }
 
+    pub fn stop(&self) {
+        if let Some(child) = self.0.child.lock().ok().and_then(|mut child| child.take()) {
+            crate::guard::stop(child);
+        }
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.0.child.lock().ok()?.as_ref().map(Child::id)
     }

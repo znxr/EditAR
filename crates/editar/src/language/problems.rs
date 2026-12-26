@@ -352,6 +352,7 @@ impl ProblemsPanel {
                     .skip_focus()
                     .depth(1)
                     .selected(selected)
+                    .in_list(&self.focus)
                     .start_slot(
                         Icon::new(icon)
                             .size(IconSize::Small)

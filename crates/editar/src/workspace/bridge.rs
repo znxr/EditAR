@@ -557,16 +557,13 @@ impl Workspace {
                         .map(|(_, name)| *name)
                         .filter(|_| self.left);
                     pretty(json!({
-                        "project": self.root, "folders": self.folders.iter().map(|folder| folder.root.clone()).collect::<Vec<_>>(), "tabs": tabs, "active": active, "unsaved": unsaved, "sidebar": panel, "terminal_open": self.bottom && self.dock == crate::language::problems::Dock::Terminal,
+                        "project": self.root, "repository": self.git.read(cx).root, "folders": self.folders.iter().map(|folder| folder.root.clone()).collect::<Vec<_>>(), "tabs": tabs, "active": active, "unsaved": unsaved, "sidebar": panel, "terminal_open": self.bottom && self.dock == crate::language::problems::Dock::Terminal,
                         "branch": self.git.read(cx).status.branch, "theme": settings::text("theme", cx),
                     }))
                 }
                 "problems" => {
-                    let servers: Vec<_> = self
-                        .folders
-                        .iter()
-                        .map(|folder| folder.lsp.read(cx))
-                        .collect();
+                    let servers = self.servers();
+                    let servers: Vec<_> = servers.iter().map(|lsp| lsp.read(cx)).collect();
                     if servers.is_empty() {
                         return Err("No project is open".into());
                     }
@@ -618,6 +615,7 @@ impl Workspace {
                         .commands(cx)
                         .into_iter()
                         .map(|entry| entry.title.to_string())
+                        .filter(|title| !super::handy::ONLY_THE_USER.contains(&title.as_str()))
                         .filter(|title| {
                             query
                                 .split_whitespace()
@@ -685,8 +683,17 @@ impl Workspace {
                         .into_iter()
                         .find(|entry| entry.title.eq_ignore_ascii_case(&title))
                         .ok_or("There is no command with that title. Use list_commands.")?;
-                    if entry.title == "Quit" {
-                        return Err("Only the user can close EditAR".into());
+                    let known = self.built_in(cx);
+                    let hidden =
+                        crate::commands::all(self.root.as_deref(), cx)
+                            .iter()
+                            .any(|(custom, _)| {
+                                custom.kind == "editar"
+                                    && custom.name.trim().eq_ignore_ascii_case(title.trim())
+                                    && !super::handy::agents_can(&custom.run, &known)
+                            });
+                    if hidden || super::handy::ONLY_THE_USER.contains(&entry.title.as_ref()) {
+                        return Err("Only the user can do that".into());
                     }
                     if let Some(item) = self.items.get(self.active) {
                         window.focus(&item.focus(cx));
