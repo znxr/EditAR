@@ -337,6 +337,9 @@ impl GitPanel {
             Job::Pull => self.act("Pulled", &[&["pull", "--ff-only"]], cx),
             Job::Fetch => self.git.update(cx, |git, cx| git.fetch(cx)),
             Job::Stash => self.act("Stashed", &[&["stash", "push", "--include-untracked"]], cx),
+            Job::UndoCommit if git.recent.len() < 2 => {
+                return Err("There is no earlier commit to go back to");
+            }
             Job::UndoCommit => self.act(
                 "Last commit undone, its changes are staged",
                 &[&["reset", "--soft", "HEAD~1"]],

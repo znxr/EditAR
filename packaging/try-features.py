@@ -67,11 +67,11 @@ def shot(name):
         )
 
 
-def chord(key):
+def chord(key, first=";"):
     if MAC:
-        script(f'keystroke ";" using {{command down}}\ndelay 0.2\nkeystroke "{key}"')
+        script(f'keystroke "{first}" using {{command down}}\ndelay 0.2\nkeystroke "{key}"')
     else:
-        script(f"[System.Windows.Forms.SendKeys]::SendWait('^;{key}')")
+        script(f"[System.Windows.Forms.SendKeys]::SendWait('^{first}{key}')")
     time.sleep(0.6)
 
 
@@ -716,7 +716,8 @@ def repos():
         open_file(f"{name}.txt")
         write("More ")
         press("s", control=True, wait=2)
-        press("g", control=True, shift=True, wait=2)
+        command("Git: Source control")
+        time.sleep(1)
         write(f"change {name}")
         shot(f"repos-{name}")
         press("Enter", control=True, wait=4)
@@ -731,8 +732,8 @@ def repos():
     write("by keyboard")
     press("Enter", control=True, wait=4)
     check("only the keyboard: the commit is made", last("api") == "by keyboard")
-    press("k", control=True, wait=0.3)
-    press("r", wait=1.5)
+    chord("r", "k")
+    time.sleep(1)
     shot("repos-choose")
     write("web")
     press("Enter", wait=3)
