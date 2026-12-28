@@ -903,6 +903,7 @@ mod tests {
         let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
         let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
         run(&root, &["init"]).unwrap();
+        run(&root, &["config", "core.autocrlf", "false"]).unwrap();
         write(".gitignore", "secret\n");
         write("a", "one\n");
         write("gone", "here\n");
