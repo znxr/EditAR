@@ -182,6 +182,13 @@ gpui::actions!(
         OpenTerminalHere,
         NewChat,
         SwitchChat,
+        ReplyToMessage,
+        AskAside,
+        CloseAside,
+        WatchChild,
+        GoBackInChat,
+        BranchChat,
+        UndoGoingBack,
         AttachFiles,
         StopAgent,
         NewRequest,
@@ -2392,6 +2399,13 @@ fn list_commands(cx: &App) -> Vec<Entry> {
         "Terminal: Open in the folder of this file", Terminal, OpenTerminalHere;
         "Agent: New chat", MessageSquarePlus, NewChat;
         "Agent: Switch chat", MessageSquare, SwitchChat;
+        "Agent: Reply to a message", Reply, ReplyToMessage;
+        "Agent: Ask in a side chat", MessageSquarePlus, AskAside;
+        "Agent: Close the side chat", Close, CloseAside;
+        "Agent: Look at a subagent", Bot, WatchChild;
+        "Agent: Go back to a message", History, GoBackInChat;
+        "Agent: Continue from a message in another chat", GitBranch, BranchChat;
+        "Agent: Undo going back", RotateCcw, UndoGoingBack;
         "Agent: Attach files", Paperclip, AttachFiles;
         "Agent: Stop", Stop, StopAgent;
         "API: New request", Send, NewRequest;
@@ -2817,6 +2831,13 @@ impl Render for Workspace {
             OpenTerminalHere => |this, window, cx| this.near_file(|path, window, cx| act(window, cx, move |this, window, cx| this.open_terminal_at(crate::explorer::home(&path), window, cx)), window, cx),
             NewChat => |this, window, cx| this.show_agent(|agent, _, cx| agent.new_chat(cx), window, cx),
             SwitchChat => |this, window, cx| this.pick_chat(window, cx),
+            ReplyToMessage => |this, window, cx| this.pick_reply(window, cx),
+            AskAside => |this, window, cx| this.show_agent(|agent, window, cx| agent.ask_aside(None, window, cx), window, cx),
+            CloseAside => |this, window, cx| this.close_side(window, cx),
+            WatchChild => |this, window, cx| this.pick_child(window, cx),
+            GoBackInChat => |this, window, cx| this.pick_point(true, window, cx),
+            BranchChat => |this, window, cx| this.pick_point(false, window, cx),
+            UndoGoingBack => |this, window, cx| this.show_agent(|agent, _, cx| agent.undo_going_back(cx), window, cx),
             AttachFiles => |this, window, cx| this.show_agent(|agent, window, cx| agent.attach(window, cx), window, cx),
             StopAgent => |this, window, cx| this.talker().update(cx, |agent, cx| agent.stop(cx)),
             NewRequest => |this, window, cx| this.new_request(api::ApiStore::blank(), window, cx),

@@ -138,6 +138,8 @@ icons! {
     Pin => "pin",
     PlayCircle => "play_circle",
     Play => "play",
+    Quote => "quote",
+    Reply => "reply",
     Plug => "plug",
     Plus => "plus",
     Redo => "redo",

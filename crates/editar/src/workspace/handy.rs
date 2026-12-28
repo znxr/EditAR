@@ -18,6 +18,12 @@ pub(super) const ONLY_THE_USER: &[&str] = &[
     "Move this file to the trash",
     "Agent: New chat",
     "Agent: Switch chat",
+    "Agent: Reply to a message",
+    "Agent: Ask in a side chat",
+    "Agent: Close the side chat",
+    "Agent: Go back to a message",
+    "Agent: Continue from a message in another chat",
+    "Agent: Undo going back",
     "Agent: Stop",
     "Trust this project",
     "Update EditAR and restart",
@@ -158,6 +164,97 @@ impl Workspace {
             )
         });
         self.pick("Go to which chat?".into(), entries.collect(), window, cx);
+    }
+
+    pub(super) fn pick_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let messages = self.talker().update(cx, |agent, _| agent.messages());
+        if messages.is_empty() {
+            return self.toast("There are no messages yet", false, cx);
+        }
+        let entries = messages.into_iter().map(|(ix, yours, text)| {
+            let first: String = text.lines().next().unwrap_or_default().into();
+            let (icon, who) = if yours {
+                (IconName::MessageSquare, "You")
+            } else {
+                (IconName::Bot, "Agent")
+            };
+            Entry::new(icon, first, who, move |this, window, cx| {
+                this.show_agent(|agent, window, cx| agent.reply(ix, window, cx), window, cx)
+            })
+        });
+        self.pick(
+            "Reply to which message?".into(),
+            entries.collect(),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn pick_point(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let points = self.talker().update(cx, |agent, _| {
+            let mut points = agent.messages();
+            points.retain(|(ix, ..)| {
+                if back {
+                    agent.can_go_back(*ix)
+                } else {
+                    agent.can_branch(*ix)
+                }
+            });
+            points
+        });
+        if points.is_empty() {
+            let text = "There is no message to do it from, or this agent does not allow it";
+            return self.toast(text, false, cx);
+        }
+        let entries = points.into_iter().map(|(ix, yours, text)| {
+            let first: String = text.lines().next().unwrap_or_default().into();
+            let who = if yours { "You" } else { "Agent" };
+            let icon = if back {
+                IconName::History
+            } else {
+                IconName::GitBranch
+            };
+            Entry::new(icon, first, who, move |this, window, cx| {
+                this.show_agent(
+                    |agent, window, cx| {
+                        if back {
+                            agent.go_back(ix, window, cx)
+                        } else {
+                            agent.branch(ix, window, cx)
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        let label = if back {
+            "Go back to before which message?"
+        } else {
+            "Continue from which message?"
+        };
+        self.pick(label.into(), entries.collect(), window, cx);
+    }
+
+    pub(super) fn pick_child(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let talker = self.talker();
+        let children = &talker.read(cx).children;
+        if children.is_empty() {
+            return self.toast("This chat has no subagents", false, cx);
+        }
+        let entries = children.iter().map(|child| {
+            let (icon, _, state) = child.look();
+            let panel = child.panel.clone();
+            Entry::new(icon, child.title.clone(), state, move |this, window, cx| {
+                this.show_talker(panel.clone(), window, cx)
+            })
+        });
+        self.pick(
+            "Look at which subagent?".into(),
+            entries.collect(),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {

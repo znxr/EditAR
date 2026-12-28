@@ -445,6 +445,108 @@ def tools():
     stop()
 
 
+CHATS = """
+import json, os, sys, threading, time
+OUT = os.environ["CHATS_OUT"]
+turns = {"main": 0, "side": 0}
+stopped = threading.Event()
+
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def update(session, kind, **more):
+    send(method="session/update", params={"sessionId": session, "update": {"sessionUpdate": kind, **more}})
+
+def answer(session, turn, text):
+    turns[session] += 1
+    if turns[session] > 1:
+        update(session, "cursor_update", cursorId=f"before-{turns[session]}", anchor={"type": "agent_message", "messageId": "m", "position": "after"}, capabilities={"fork": {}})
+    if "change it" in text:
+        time.sleep(2)
+        with open("price.txt", "a") as file:
+            file.write("agent\\n")
+    if "send help" in text:
+        update(session, "subagent_update", sessionId="helper", title="Look around", description="Explore", capabilities={"cancel": {}}, state={"state": "running"})
+        stopped.wait(120)
+        update(session, "subagent_update", sessionId="helper", state={"state": "idle", "stopReason": "cancelled"})
+    update(session, "agent_message_chunk", content={"type": "text", "text": f"Answer {turns[session]} of {session}."})
+    send(id=turn, result={"stopReason": "end_turn"})
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method, params = message.get("method"), message.get("params") or {}
+    if method in ("session/prompt", "session/fork", "session/cancel"):
+        with open(OUT, "a", encoding="utf-8") as file:
+            file.write(json.dumps([method, params["sessionId"], "".join(part.get("text", "") for part in params.get("prompt", []))]) + "\\n")
+    if method == "session/cancel" and params["sessionId"] == "helper":
+        stopped.set()
+    if method == "session/prompt":
+        threading.Thread(target=answer, args=(params["sessionId"], message["id"], params["prompt"][0]["text"])).start()
+    elif method and "id" in message:
+        results = {
+            "initialize": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"fork": {}}}},
+            "session/new": {"sessionId": "main"},
+            "session/fork": {"sessionId": "side"},
+        }
+        send(id=message["id"], result=results.get(method, {}))
+"""
+
+
+def chats():
+    folder = WORK / "chats"
+    price = folder / "price.txt"
+    save("chats/price.txt", "mine\n")
+    save("chats.py", CHATS)
+    git = lambda *args: run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args, cwd=folder)
+    git("init", "-qb", "main")
+    git("add", "-A")
+    git("commit", "-qm", "first")
+    os.environ["CHATS_OUT"] = str(OUT / "chats")
+
+    def asked():
+        return [json.loads(line) for line in (OUT / "chats").read_text(encoding="utf-8").splitlines()] if (OUT / "chats").exists() else []
+
+    def ask(text):
+        write(text)
+        press("Enter", wait=5)
+
+    start(folder, agent="Chats", agents={"Chats": [sys.executable, str(WORK / "chats.py")]}, agent_open=True)
+    command("Agent: New chat")
+    time.sleep(4)
+    ask("How is it added")
+    command("Agent: Reply to a message")
+    press("Enter", wait=1.5)
+    shot("chats-1-reply")
+    ask("And the tax")
+    last = asked()[-1][2] if asked() else ""
+    check("chats: a reply carries the message", "And the tax" in last and "Answer 1 of main" in last)
+    ask("change it")
+    check("chats: the agent changes a file", "agent" in price.read_text(encoding="utf-8"))
+    command("Agent: Go back to a message")
+    press("Enter", wait=2)
+    shot("chats-2-back")
+    press("Enter", wait=4)
+    check("chats: going back returns the files", price.read_text(encoding="utf-8").split() == ["mine"])
+    command("Agent: Undo going back")
+    time.sleep(3)
+    check("chats: going back can be undone", price.read_text(encoding="utf-8").split() == ["mine", "agent"])
+    command("Agent: Ask in a side chat")
+    time.sleep(4)
+    ask("only here")
+    shot("chats-3-side")
+    check("chats: the side chat has its own conversation", any(one[0] == "session/fork" for one in asked()) and any(one[1] == "side" and "only here" in one[2] for one in asked()))
+    command("Agent: Close the side chat")
+    ask("send help")
+    command("Agent: Look at a subagent")
+    press("Enter", wait=2)
+    shot("chats-4-subagent")
+    command("Agent: Stop")
+    time.sleep(2)
+    check("chats: only the subagent stops", [one[1] for one in asked() if one[0] == "session/cancel"] == ["helper"])
+    is_open("after the chats")
+    stop()
+
+
 def catalog():
     start(WORK)
     for name, program in (("goose", "goose"), ("dirac", "dirac")):
@@ -798,6 +900,7 @@ def main():
     pulls()
     tickets()
     tools()
+    chats()
     catalog()
     remote()
     print(f"{len(failures)} failed")

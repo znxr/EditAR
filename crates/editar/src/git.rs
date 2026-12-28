@@ -736,6 +736,87 @@ pub fn commit_files(
     Ok(())
 }
 
+pub fn snapshot(root: &Path) -> Result<String, String> {
+    static TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let index = root.join(run(root, &["rev-parse", "--git-path", "index"])?.trim_end());
+    let copy = std::env::temp_dir().join(format!("editar-index-{}-{turn}", std::process::id()));
+    if index.exists() {
+        std::fs::copy(&index, &copy).map_err(|error| error.to_string())?;
+    }
+    let place = copy.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", place.as_str())];
+    let tree = (|| {
+        launch(root, &["add", "-u", "."], None, &env)?;
+        let new = launch(
+            root,
+            &["ls-files", "-o", "--exclude-standard", "-z"],
+            None,
+            &env,
+        )?;
+        let new = String::from_utf8_lossy(&new);
+        let light = |name: &&str| {
+            std::fs::symlink_metadata(root.join(name))
+                .is_ok_and(|meta| !meta.is_dir() && meta.len() < 5_000_000)
+        };
+        let new: Vec<_> = new.split_terminator('\0').filter(light).collect();
+        if !new.is_empty() {
+            let from = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"];
+            launch(root, &from, Some(new.join("\0")), &env)?;
+        }
+        launch(root, &["write-tree"], None, &env)
+    })();
+    std::fs::remove_file(&copy).ok();
+    tree.map(|tree| String::from_utf8_lossy(&tree).trim().to_string())
+}
+
+pub fn between(root: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, String> {
+    let text = run(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--relative",
+            "--name-status",
+            "-z",
+            from,
+            to,
+        ],
+    )?;
+    let mut parts = text.split_terminator('\0');
+    let mut out = Vec::new();
+    while let (Some(kind), Some(name)) = (parts.next(), parts.next()) {
+        out.push((kind.chars().next().unwrap_or('M'), name.to_string()));
+    }
+    Ok(out)
+}
+
+pub fn put_back(root: &Path, now: &str, then: &str) -> Result<(), String> {
+    let (new, old): (Vec<_>, Vec<_>) = between(root, then, now)?
+        .into_iter()
+        .partition(|(kind, _)| *kind == 'A');
+    if !old.is_empty() {
+        let names: Vec<_> = old.iter().map(|(_, name)| name.as_str()).collect();
+        let source = format!("--source={then}");
+        run_with(
+            root,
+            &[
+                "restore",
+                &source,
+                "--worktree",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            Some(names.join("\0")),
+        )?;
+    }
+    for (_, name) in new {
+        std::fs::remove_file(root.join(&name)).map_err(|error| format!("{name}: {error}"))?;
+    }
+    Ok(())
+}
+
 fn fetch_command(cx: &App) -> Vec<String> {
     let mut command = args(&["fetch", "--quiet"]);
     command.push(
@@ -813,6 +894,43 @@ mod tests {
         stage_changes(&root, "f", &staged, now, &hunks(&staged, now)).unwrap();
         assert_eq!(run(&root, &["show", ":f"]).unwrap(), now);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn files_return_to_a_snapshot_without_touching_the_index() {
+        let root = std::env::temp_dir().join(format!("editar-back-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+        run(&root, &["init"]).unwrap();
+        write(".gitignore", "secret\n");
+        write("a", "one\n");
+        write("gone", "here\n");
+        run(&root, &["add", "-A"]).unwrap();
+        write("a", "mine\n");
+        write("sub/loose", "loose\n");
+        write("secret", "1");
+        let before = run(&root, &["status", "--porcelain"]).unwrap();
+        let then = snapshot(&root).unwrap();
+        write("a", "agent\n");
+        write("sub/loose", "agent\n");
+        write("new", "agent\n");
+        write("secret", "2");
+        std::fs::remove_file(root.join("gone")).unwrap();
+        let now = snapshot(&root).unwrap();
+        assert_eq!(between(&root, &then, &now).unwrap().len(), 4);
+        put_back(&root, &now, &then).unwrap();
+        assert_eq!(read("a").unwrap(), "mine\n");
+        assert_eq!(read("sub/loose").unwrap(), "loose\n");
+        assert_eq!(read("gone").unwrap(), "here\n");
+        assert_eq!((read("new"), read("secret").unwrap()), (None, "2".into()));
+        assert_eq!(run(&root, &["status", "--porcelain"]).unwrap(), before);
+        put_back(&root, &then, &now).unwrap();
+        assert_eq!(
+            (read("new").unwrap(), read("gone")),
+            ("agent\n".into(), None)
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

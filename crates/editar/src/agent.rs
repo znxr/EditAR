@@ -1,24 +1,26 @@
 pub mod agents;
 pub mod catalog;
+mod children;
+mod points;
 pub mod prose;
 mod summary;
 
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::Engine;
 use futures::StreamExt;
 use gpui::{
-    ClipboardItem, EventEmitter, ExternalPaths, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Subscription, WeakEntity, canvas, linear_color_stop, linear_gradient, list,
+    Animation, AnimationExt, ClipboardItem, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Subscription, WeakEntity, canvas, linear_color_stop, linear_gradient, list,
 };
 use serde_json::{Value, json};
 use similar::ChangeTag;
@@ -98,6 +100,15 @@ struct Text {
     segments: Vec<Segment>,
 }
 
+impl Clone for Text {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Text {
     fn segments(&mut self) -> &[Segment] {
         if self.parsed != self.source.len() {
@@ -108,11 +119,13 @@ impl Text {
     }
 }
 
+#[derive(Clone)]
 struct Permission {
     request: Value,
     options: Vec<(String, String, bool)>,
 }
 
+#[derive(Clone)]
 struct Tool {
     id: String,
     title: SharedString,
@@ -145,6 +158,7 @@ struct Past {
     updated: String,
 }
 
+#[derive(Clone)]
 enum Entry {
     User(SharedString, Vec<SharedString>),
     Agent(Text),
@@ -152,6 +166,7 @@ enum Entry {
     Tool(Tool),
     Plan(Vec<(String, String)>),
     Issue(SharedString),
+    Child(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -200,6 +215,21 @@ pub struct AgentPanel {
     list: ListState,
     page: Page,
     picked: Option<(Spot, Spot)>,
+    quotes: Vec<(Option<usize>, String)>,
+    origins: BTreeMap<(usize, usize), Vec<Option<usize>>>,
+    flash: Option<(usize, usize, Instant)>,
+    pub side: bool,
+    pub recalls: bool,
+    seed: Option<points::Seed>,
+    awaited: Option<points::Seed>,
+    cursors: BTreeMap<usize, points::Seed>,
+    trees: BTreeMap<usize, String>,
+    undo: Option<points::Undo>,
+    pub(crate) named: Option<String>,
+    forks: bool,
+    pub children: Vec<children::Child>,
+    gone: HashSet<String>,
+    pub watched: Option<children::Watched>,
     dragging: bool,
     words: FocusHandle,
     follow: bool,
@@ -228,7 +258,7 @@ pub struct AgentPanel {
     pub zoomed: bool,
     pub task: Option<Task>,
     place: Option<summary::Place>,
-    unrolled: [bool; 3],
+    unrolled: [bool; 4],
     summary_scroll: gpui::ScrollHandle,
     commands: Vec<(String, String)>,
     logins: Vec<(String, SharedString, Option<Vec<String>>)>,
@@ -249,6 +279,9 @@ impl EventEmitter<AgentEvent> for AgentPanel {}
 
 impl Focusable for AgentPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.watched.is_some() {
+            return self.words.clone();
+        }
         self.input.focus_handle(cx)
     }
 }
@@ -289,6 +322,21 @@ impl AgentPanel {
             list,
             page: Page::default(),
             picked: None,
+            quotes: Vec::new(),
+            origins: BTreeMap::new(),
+            flash: None,
+            side: false,
+            recalls: false,
+            seed: None,
+            awaited: None,
+            cursors: BTreeMap::new(),
+            trees: BTreeMap::new(),
+            undo: None,
+            named: None,
+            forks: false,
+            children: Vec::new(),
+            gone: HashSet::new(),
+            watched: None,
             dragging: false,
             words: cx.focus_handle(),
             follow: true,
@@ -317,7 +365,7 @@ impl AgentPanel {
             zoomed: false,
             task: None,
             place: None,
-            unrolled: [false; 3],
+            unrolled: [false; 4],
             summary_scroll: gpui::ScrollHandle::new(),
             commands: Vec::new(),
             logins: Vec::new(),
@@ -577,6 +625,15 @@ impl AgentPanel {
         self.entries.clear();
         self.list.reset(0);
         self.picked = None;
+        self.quotes.clear();
+        self.origins.clear();
+        self.cursors.clear();
+        self.trees.clear();
+        self.awaited = None;
+        self.undo = None;
+        self.flash = None;
+        self.gone
+            .extend(self.children.drain(..).map(|child| child.id));
         self.queued.clear();
         self.usage = None;
         self.follow = true;
@@ -779,7 +836,7 @@ impl AgentPanel {
             json!({
                 "protocolVersion": 1,
                 "clientInfo": { "name": "editar", "title": "EditAR", "version": env!("CARGO_PKG_VERSION") },
-                "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false, "auth": { "terminal": true } },
+                "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false, "auth": { "terminal": true }, "subagents": {}, "session": { "cursors": {} } },
             }),
         );
         cx.spawn(async move |this, cx| {
@@ -797,6 +854,7 @@ impl AgentPanel {
                         this.loads = abilities["loadSession"] == true;
                         this.steers = reply["_meta"]["steering"]["supported"] == true;
                         this.lists = !abilities["sessionCapabilities"]["list"].is_null();
+                        this.forks = !abilities["sessionCapabilities"]["fork"].is_null();
                         this.logins = reply["authMethods"]
                             .as_array()
                             .into_iter()
@@ -905,12 +963,21 @@ impl AgentPanel {
         if !others.is_empty() {
             params["additionalDirectories"] = json!(others);
         }
-        let method = match &past {
-            Some(id) => {
+        let seed = self.seed.take().filter(|_| self.forks && past.is_none());
+        self.recalls = seed.is_some();
+        let method = match (&past, &seed) {
+            (Some(id), _) => {
                 params["sessionId"] = json!(id);
                 "session/load"
             }
-            None => "session/new",
+            (None, Some(seed)) => {
+                params["sessionId"] = json!(seed.session);
+                if let Some(cursor) = &seed.cursor {
+                    params["cursorId"] = json!(cursor);
+                }
+                "session/fork"
+            }
+            _ => "session/new",
         };
         cx.spawn(async move |this, cx| {
             let servers: Vec<_> = own.into_iter().chain(services.await).collect();
@@ -922,7 +989,10 @@ impl AgentPanel {
                 }
                 match reply {
                     Ok(reply) => {
-                        this.defaults = match &past {
+                        this.defaults = match past
+                            .as_ref()
+                            .or(seed.as_ref().map(|seed| &seed.session))
+                        {
                             Some(_) => Vec::new(),
                             None => Self::saved(cx)
                                 .into_iter()
@@ -936,6 +1006,7 @@ impl AgentPanel {
                     }
                     Err(error) => {
                         this.session = None;
+                        this.recalls = false;
                         this.fail(error, cx)
                     }
                 }
@@ -1152,6 +1223,16 @@ impl AgentPanel {
         }
         self.input.update(cx, |input, cx| input.clear(cx));
         self.popup = None;
+        let text = if is_command(&text) {
+            text
+        } else {
+            let quotes = std::mem::take(&mut self.quotes);
+            quotes
+                .iter()
+                .map(|(_, one)| quoted(one))
+                .collect::<String>()
+                + &text
+        };
         self.prompt(text, cx);
     }
 
@@ -1159,7 +1240,7 @@ impl AgentPanel {
         if self.phase == Phase::Ready && !self.queued.is_empty() {
             let (text, labels, prompt) = self.queued.remove(0);
             self.follow = true;
-            self.push(Entry::User(text.into(), labels), cx);
+            self.say(text, labels, cx);
             self.send(prompt, cx);
         }
     }
@@ -1275,7 +1356,7 @@ impl AgentPanel {
                 }
                 if reply.is_ok_and(|reply| reply["outcome"] != "promptRequired") {
                     this.follow = true;
-                    return this.push(Entry::User(text.into(), labels), cx);
+                    return this.say(text, labels, cx);
                 }
                 this.queued.insert(0, (text, labels, prompt));
                 this.send_next(cx);
@@ -1350,7 +1431,7 @@ impl AgentPanel {
                     }
                 }
                 cx.emit(AgentEvent::Finished);
-                if settings::flag("agent_tests", cx) && this.queued.is_empty() && this.edits() != this.tested {
+                if settings::flag("agent_tests", cx) && this.queued.is_empty() && this.edits(cx) != this.tested {
                     this.prove(cx);
                 }
                 this.load_past(cx);
@@ -1363,6 +1444,14 @@ impl AgentPanel {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(watched) = &self.watched {
+            let id = watched.id.clone();
+            watched
+                .parent
+                .update(cx, |parent, _| parent.stop_child(&id))
+                .ok();
+            return;
+        }
         self.queued.clear();
         for ix in 0..self.entries.len() {
             self.answer(ix, None, cx);
@@ -1389,7 +1478,20 @@ impl AgentPanel {
     fn receive(&mut self, event: Incoming, cx: &mut Context<Self>) {
         match event {
             Incoming::Notification { method, params } if method == "session/update" => {
-                self.update(&params["update"], cx)
+                let update = &params["update"];
+                if update["sessionUpdate"] == "subagent_update" {
+                    return self.child_news(update, cx);
+                }
+                let from = params["sessionId"].as_str().unwrap_or_default();
+                if update["sessionUpdate"] == "cursor_update" {
+                    if self.session.as_deref().is_none_or(|own| own == from) {
+                        self.cursor_news(from, update);
+                    }
+                    return;
+                }
+                if !self.child_says(from, update, cx) {
+                    self.update(update, cx)
+                }
             }
             Incoming::Notification { .. } => {}
             Incoming::Request { id, method, params } => {
@@ -1422,7 +1524,16 @@ impl AgentPanel {
                             ))
                         })
                         .collect();
+                    let child = self
+                        .children
+                        .iter()
+                        .find(|child| params["sessionId"] == *child.id)
+                        .map(|child| child.title.clone());
                     if let Some(Entry::Tool(tool)) = self.entries.get_mut(ix) {
+                        if let Some(child) = child {
+                            tool.title = format!("{child}: {}", tool.title).into();
+                            tool.changes.clear();
+                        }
                         tool.permission = Some(Permission {
                             request: id,
                             options,
@@ -1503,7 +1614,10 @@ impl AgentPanel {
             "user_message_chunk" if self.phase == Phase::Starting && !chunk.is_empty() => {
                 match self.entries.last_mut() {
                     Some(Entry::User(text, _)) => *text = format!("{text}{chunk}").into(),
-                    _ => return self.push(Entry::User(chunk.to_string().into(), Vec::new()), cx),
+                    _ => {
+                        self.push(Entry::User(chunk.to_string().into(), Vec::new()), cx);
+                        return self.mark(cx);
+                    }
                 }
                 self.touch(self.entries.len() - 1, cx);
             }
@@ -1744,9 +1858,11 @@ impl AgentPanel {
         .detach();
     }
 
-    fn edits(&self) -> BTreeMap<PathBuf, (usize, usize)> {
+    fn edits(&self, cx: &App) -> BTreeMap<PathBuf, (usize, usize)> {
         let mut out = BTreeMap::new();
-        for entry in &self.entries {
+        let children = self.children.iter();
+        let theirs = children.flat_map(|child| &child.panel.read(cx).entries);
+        for entry in self.entries.iter().chain(theirs) {
             if let Entry::Tool(tool) = entry
                 && tool.status == "completed"
             {
@@ -1761,13 +1877,13 @@ impl AgentPanel {
     }
 
     fn prove(&mut self, cx: &mut Context<Self>) {
-        self.tested = self.edits();
+        self.tested = self.edits(cx);
         let changed = self.tested.keys().cloned().collect();
         self.tests.update(cx, |tests, cx| tests.prove(changed, cx));
     }
 
     fn render_proof(&self, cx: &mut Context<Self>) -> AnyElement {
-        let fresh = self.edits() == self.tested;
+        let fresh = self.edits(cx) == self.tested;
         let verdict = self.tests.read(cx).verdict().filter(|_| fresh);
         let plural = |count: usize| if count == 1 { "test" } else { "tests" };
         let (icon, color, text) = match &verdict {
@@ -1854,7 +1970,12 @@ impl AgentPanel {
 
     fn pieces(&mut self, ix: usize) -> Vec<(SharedString, &'static str)> {
         match self.entries.get_mut(ix) {
-            Some(Entry::User(text, _) | Entry::Issue(text)) => vec![(text.clone(), "\n\n")],
+            Some(Entry::User(text, _)) => {
+                let said = split_quote(text).1.to_string();
+                let said = Some(said).filter(|said| !said.is_empty());
+                said.into_iter().map(|said| (said.into(), "\n\n")).collect()
+            }
+            Some(Entry::Issue(text)) => vec![(text.clone(), "\n\n")],
             Some(Entry::Agent(text) | Entry::Thought(text, true)) => {
                 markdown::pieces(text.segments())
             }
@@ -1904,6 +2025,288 @@ impl AgentPanel {
         if let Some(text) = self.picked_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    pub fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(parent) = self.watched.as_ref().and_then(|own| own.parent.upgrade()) {
+            self.picked = None;
+            parent.update(cx, |parent, cx| parent.quote(text, window, cx));
+            return Self::show(parent, cx, window);
+        }
+        let mut one: String = text.trim().chars().take(QUOTE_MAX).collect();
+        if one.len() < text.trim().len() {
+            one.push('…');
+        }
+        if !one.is_empty() && !self.quotes.iter().any(|(_, text)| *text == one) {
+            let from = self.origin(&one, self.entries.len());
+            self.quotes.push((from, one));
+        }
+        self.picked = None;
+        self.input.read(cx).focus(window);
+        cx.notify();
+    }
+
+    pub fn reply(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.plain(ix);
+        self.quotes.clear();
+        self.quote(&text, window, cx);
+        if let Some((from, _)) = self.quotes.last_mut() {
+            *from = Some(ix);
+        }
+    }
+
+    fn step_reply(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut spots: Vec<_> = self.messages().into_iter().map(|(ix, ..)| ix).collect();
+        let now = self.quotes.last().and_then(|(from, _)| *from);
+        if !older {
+            spots.reverse();
+        }
+        let next = spots.into_iter().find(|ix| match now {
+            Some(now) if older => *ix < now,
+            Some(now) => *ix > now,
+            None => older,
+        });
+        match next {
+            Some(ix) => {
+                self.reply(ix, window, cx);
+                self.jump(ix, cx);
+            }
+            None if !older => self.quotes.clear(),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn jump(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let view = self.list.viewport_bounds();
+        let seen = self.list.bounds_for_item(ix);
+        if !seen.is_some_and(|at| at.top() >= view.top() && at.bottom() <= view.bottom()) {
+            (self.follow, self.glide) = (false, None);
+            self.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+            self.scrolled.set(true);
+        }
+        let turn = self.flash.map_or(0, |(_, turn, _)| turn + 1);
+        self.flash = Some((ix, turn, Instant::now()));
+        cx.notify();
+    }
+
+    fn origin(&mut self, quote: &str, before: usize) -> Option<usize> {
+        let first = quote.lines().next().unwrap_or_default();
+        [quote, first].into_iter().find_map(|part| {
+            let part = squash(part.trim_end_matches('…'));
+            (0..before).rev().find(|ix| {
+                matches!(self.entries[*ix], Entry::User(..) | Entry::Agent(_))
+                    && !part.is_empty()
+                    && squash(&self.plain(*ix)).contains(&part)
+            })
+        })
+    }
+
+    fn quote_card(
+        &self,
+        id: impl Into<ElementId>,
+        lead: &str,
+        from: Option<usize>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (who, color) = match from.and_then(|ix| self.entries.get(ix)) {
+            Some(Entry::User(..)) => ("You".into(), Color::Info),
+            Some(_) => (Self::name(cx), Color::Accent),
+            None => ("Quote".into(), Color::Accent),
+        };
+        let who = match from {
+            Some(_) if !lead.is_empty() && color == Color::Info => format!("{lead}yourself"),
+            Some(_) => format!("{lead}{who}"),
+            None => who,
+        };
+        let tone = color.hsla(cx);
+        div()
+            .id(id)
+            .min_w_0()
+            .pl_2()
+            .pr_3()
+            .py_1()
+            .rounded_md()
+            .border_l_2()
+            .border_color(tone)
+            .bg(tone.opacity(0.1))
+            .child(
+                Label::new(who)
+                    .size(LabelSize::XSmall)
+                    .color(color)
+                    .semibold(),
+            )
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .line_height(rems_from_px(17.))
+                    .text_color(cx.theme().colors.text_muted)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(squash(text)),
+            )
+            .when_some(from, |this, ix| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(tone.opacity(0.18)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.jump(ix, cx)
+                    }))
+            })
+    }
+
+    fn quote_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.picked_text() {
+            self.quote(&text, window, cx);
+        }
+    }
+
+    fn plain(&mut self, ix: usize) -> String {
+        if let Some(Entry::User(text, _)) = self.entries.get(ix) {
+            return split_quote(text).1.trim().to_string();
+        }
+        let mut out = String::new();
+        for (text, gap) in self.pieces(ix) {
+            out.push_str(if out.is_empty() { "" } else { gap });
+            out.push_str(&text);
+        }
+        out.trim().to_string()
+    }
+
+    pub fn messages(&mut self) -> Vec<(usize, bool, String)> {
+        let said: Vec<_> = (0..self.entries.len())
+            .rev()
+            .filter_map(|ix| match self.entries[ix] {
+                Entry::User(..) => Some((ix, true)),
+                Entry::Agent(_) => Some((ix, false)),
+                _ => None,
+            })
+            .collect();
+        let said = said
+            .into_iter()
+            .map(|(ix, yours)| (ix, yours, self.plain(ix)));
+        said.filter(|(.., text)| !text.is_empty()).collect()
+    }
+
+    pub fn has_answer(&self) -> bool {
+        let mut entries = self.entries.iter();
+        entries.any(|entry| matches!(entry, Entry::Agent(_)))
+    }
+
+    pub fn title(&self) -> Option<String> {
+        if let Some(watched) = &self.watched {
+            return Some(watched.title.to_string());
+        }
+        if self.named.is_some() {
+            return self.named.clone();
+        }
+        self.entries.iter().find_map(|entry| match entry {
+            Entry::User(text, _) => {
+                let first = split_quote(text).1.lines().next().unwrap_or_default();
+                Some(first.chars().take(60).collect())
+            }
+            _ => None,
+        })
+    }
+
+    pub fn branch_off(&self) -> (Arc<Path>, Vec<Arc<Path>>, Option<points::Seed>) {
+        let seed = self.session.clone().filter(|_| self.is_talking());
+        let seed = seed.map(|session| points::Seed {
+            session,
+            cursor: None,
+        });
+        (self.root.clone(), self.folders.clone(), seed)
+    }
+
+    pub fn begin_aside(&mut self, seed: Option<points::Seed>) {
+        self.side = true;
+        self.recalls = seed.is_some();
+        self.seed = seed;
+    }
+
+    pub fn ask_aside(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.picked = None;
+        let parent = self.watched.as_ref().and_then(|own| own.parent.upgrade());
+        let (workspace, panel) = (self.workspace.clone(), parent.unwrap_or(cx.entity()));
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |this, cx| this.open_side(panel, text, window, cx))
+                .ok();
+        });
+        cx.notify();
+    }
+
+    fn render_picked_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (from, to) = self.range().filter(|_| !self.dragging)?;
+        let colors = cx.theme().colors;
+        let page = self.page.clone();
+        let button = |id: &'static str, text: &'static str, icon: IconName| {
+            Button::new(id, text)
+                .icon(icon)
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Ghost)
+        };
+        let bar = h_flex()
+            .occlude()
+            .p_0p5()
+            .gap_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.elevated)
+            .shadow_md()
+            .child(
+                button("picked-quote", "Quote", IconName::Quote)
+                    .on_click(cx.listener(|this, _, window, cx| this.quote_picked(window, cx))),
+            )
+            .child(
+                button(
+                    "picked-aside",
+                    "Ask in side chat",
+                    IconName::MessageSquarePlus,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let text = this.picked_text();
+                    this.ask_aside(text, window, cx)
+                })),
+            );
+        Some(
+            canvas(
+                move |bounds, window, cx| {
+                    let first = page.place(from.0, from.1);
+                    let last = page.place(to.0, to.1);
+                    let above = last.is_some_and(|at| at.y < bounds.top());
+                    let below = first.is_some_and(|at| at.y > bounds.bottom());
+                    if above || below || first.or(last).is_none() {
+                        return None;
+                    }
+                    let mut bar = bar.into_any_element();
+                    let room = gpui::AvailableSpace::MinContent;
+                    let size = bar.layout_as_root(gpui::size(room, room), window, cx);
+                    let at = first.unwrap_or(bounds.origin);
+                    let right = (bounds.right() - size.width - px(8.)).max(bounds.left());
+                    let place = gpui::point(
+                        at.x.min(right),
+                        (at.y - size.height - px(4.)).max(bounds.top() + px(4.)),
+                    );
+                    bar.prepaint_at(place, window, cx);
+                    Some(bar)
+                },
+                |_, bar, window, cx| {
+                    if let Some(mut bar) = bar {
+                        bar.paint(window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
     }
 
     fn pick_all(&mut self, cx: &mut Context<Self>) {
@@ -1977,7 +2380,8 @@ impl AgentPanel {
             ("c", None) if held.secondary() => self.copy_picked(cx),
             ("a", None) if held.secondary() => self.pick_all(cx),
             ("escape", _) if self.range().is_some() => self.picked = None,
-            (_, Some(typed)) => self.input.update(cx, |input, cx| {
+            ("enter", _) if self.range().is_some() => self.quote_picked(window, cx),
+            (_, Some(typed)) if self.watched.is_none() => self.input.update(cx, |input, cx| {
                 let end = input.cursor();
                 input.replace_range(end..end, &typed, cx);
                 input.focus(window);
@@ -1989,16 +2393,77 @@ impl AgentPanel {
     }
 
     fn words_menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
         window.focus(&self.words);
         let (picked, this) = (self.range().is_some(), cx.entity());
+        let near = self.page.spot(event.position).map(|((key, _), _)| key.0);
+        let near = near.filter(|ix| {
+            let entry = self.entries.get(*ix);
+            matches!(entry, Some(Entry::User(..) | Entry::Agent(_)))
+        });
+        let back = near.filter(|ix| self.can_go_back(*ix));
+        let branch = near.filter(|ix| self.can_branch(*ix));
         ui::deploy_context_menu(event.position, window, cx, move |menu, _, _| {
             let (copy, all) = (this.clone(), this.clone());
+            let (quote, aside, reply) = (this.clone(), this.clone(), this.clone());
+            let (branches, backs) = (this.clone(), this.clone());
+            let menu = match near {
+                Some(ix) => menu.item(
+                    ui::ContextMenuItem::new("Reply")
+                        .icon(IconName::Reply)
+                        .key(format!("{} ↑", ui::MAIN_KEY))
+                        .on_click(move |window, cx| {
+                            reply.update(cx, |this, cx| this.reply(ix, window, cx))
+                        }),
+                ),
+                None => menu,
+            };
+            let menu = match branch {
+                Some(ix) => menu.item(
+                    ui::ContextMenuItem::new("Continue from here in another chat")
+                        .icon(IconName::GitBranch)
+                        .on_click(move |window, cx| {
+                            branches.update(cx, |this, cx| this.branch(ix, window, cx))
+                        }),
+                ),
+                None => menu,
+            };
+            let menu = match back {
+                Some(ix) => menu.item(
+                    ui::ContextMenuItem::new("Go back to before this message")
+                        .icon(IconName::History)
+                        .on_click(move |window, cx| {
+                            backs.update(cx, |this, cx| this.go_back(ix, window, cx))
+                        }),
+                ),
+                None => menu,
+            };
             menu.item(
                 ui::ContextMenuItem::new("Copy")
                     .icon(IconName::Copy)
                     .key(format!("{} C", ui::MAIN_KEY))
                     .disabled(!picked)
                     .on_click(move |_, cx| copy.update(cx, |this, cx| this.copy_picked(cx))),
+            )
+            .item(
+                ui::ContextMenuItem::new("Quote")
+                    .icon(IconName::Quote)
+                    .key("Enter")
+                    .disabled(!picked)
+                    .on_click(move |window, cx| {
+                        quote.update(cx, |this, cx| this.quote_picked(window, cx))
+                    }),
+            )
+            .item(
+                ui::ContextMenuItem::new("Ask in side chat")
+                    .icon(IconName::MessageSquarePlus)
+                    .disabled(!picked)
+                    .on_click(move |window, cx| {
+                        aside.update(cx, |this, cx| {
+                            let text = this.picked_text();
+                            this.ask_aside(text, window, cx)
+                        })
+                    }),
             )
             .item(
                 ui::ContextMenuItem::new("Select all")
@@ -2015,6 +2480,57 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors;
+        let (mut cards, mut origins) = (Vec::new(), Vec::new());
+        if let Some(Entry::User(text, _)) = self.entries.get(ix)
+            && text.starts_with('>')
+        {
+            let key = (ix, text.len());
+            let quotes = split_quote(text).0;
+            origins = match self.origins.get(&key) {
+                Some(known) => known.clone(),
+                None => quotes.iter().map(|one| self.origin(one, ix)).collect(),
+            };
+            self.origins.insert(key, origins.clone());
+            for (at, (from, quote)) in origins.iter().zip(&quotes).enumerate() {
+                let id = SharedString::from(format!("quoted-{ix}-{at}"));
+                cards.push(self.quote_card(id, "", *from, quote, cx).mb_1());
+            }
+        }
+        let small = |id: &'static str, icon, tip: &'static str| {
+            IconButton::new((id, ix), icon)
+                .size(ButtonSize::Compact)
+                .icon_size(IconSize::XSmall)
+                .tooltip(tip)
+        };
+        let back = self.can_go_back(ix).then(|| {
+            small(
+                "go-back",
+                IconName::History,
+                "Go back to before this message",
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.go_back(ix, window, cx)))
+        });
+        let branch = self.can_branch(ix).then(|| {
+            small(
+                "branch",
+                IconName::GitBranch,
+                "Continue from here in another chat",
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.branch(ix, window, cx)))
+        });
+        let flash = self
+            .flash
+            .filter(|(at, _, since)| *at == ix && since.elapsed() < FLASH)
+            .map(|(_, turn, _)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_lg()
+                    .bg(colors.accent)
+                    .with_animation(("flash", turn), Animation::new(FLASH), |this, past| {
+                        this.opacity(0.28 * (1. - past).powi(2))
+                    })
+            });
         let mut weave = Weave {
             page: self.page.clone(),
             entry: ix,
@@ -2032,7 +2548,9 @@ impl AgentPanel {
         let close = after_tool && matches!(entry, Entry::Tool(_));
         let body = match entry {
             Entry::User(text, labels) => {
-                let (copied, edited) = (text.to_string(), text.to_string());
+                let copied = text.to_string();
+                let (quotes, said) = split_quote(text);
+                let edited = said.to_string();
                 let group = SharedString::from(format!("user-{ix}"));
                 v_flex()
                     .group(group.clone())
@@ -2070,7 +2588,10 @@ impl AgentPanel {
                             .py_2()
                             .rounded_lg()
                             .bg(colors.bubble_user)
-                            .child(weave.text(text.as_ref(), Vec::new(), 20., false, cx)),
+                            .children(cards)
+                            .when(!said.is_empty(), |this| {
+                                this.child(weave.text(said, Vec::new(), 20., false, cx))
+                            }),
                     )
                     .child(
                         h_flex()
@@ -2085,9 +2606,15 @@ impl AgentPanel {
                                         this.input.update(cx, |input, cx| {
                                             input.set_text(edited.clone(), cx);
                                             input.focus(window);
-                                        })
+                                        });
+                                        let quotes = quotes.iter().cloned();
+                                        this.quotes = origins.iter().copied().zip(quotes).collect();
+                                        cx.notify();
                                     })),
                             )
+                            .children(back)
+                            .children(branch)
+                            .child(reply_button(("reply-user", ix), ix, cx))
                             .child(copy_button(("copy-user", ix), copied)),
                     )
                     .into_any_element()
@@ -2110,6 +2637,8 @@ impl AgentPanel {
                             h_flex()
                                 .invisible()
                                 .group_hover(group, |style| style.visible())
+                                .children(branch)
+                                .child(reply_button(("reply-message", ix), ix, cx))
                                 .child(copy_button(("copy-message", ix), copied)),
                         )
                     })
@@ -2223,6 +2752,11 @@ impl AgentPanel {
                     }))
                     .into_any_element()
             }
+            Entry::Child(id) => {
+                let id = id.clone();
+                self.child_row(&id, cx)
+                    .unwrap_or_else(|| div().into_any_element())
+            }
             Entry::Issue(text) => {
                 let copied = text.to_string();
                 let (limit, running) = (is_limit(text), self.session.is_some());
@@ -2310,8 +2844,10 @@ impl AgentPanel {
             .child(
                 div()
                     .w_full()
+                    .relative()
                     .when(self.zoomed, |this| this.max_w(COLUMN))
-                    .child(body),
+                    .child(body)
+                    .children(flash),
             )
             .into_any_element()
     }
@@ -2591,7 +3127,7 @@ impl AgentPanel {
     }
 
     fn render_edits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let edits = self.edits();
+        let edits = self.edits(cx);
         if edits.is_empty() {
             return None;
         }
@@ -3017,10 +3553,17 @@ impl AgentPanel {
                             .child(Icon::new(IconName::Clock).size(IconSize::XSmall))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Label::new(text.lines().next().unwrap_or_default().to_string())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
+                                    Label::new(
+                                        split_quote(text)
+                                            .1
+                                            .lines()
+                                            .next()
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                    )
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
                                 ),
                             )
                             .when(working || self.phase == Phase::Ready, |this| {
@@ -3072,15 +3615,34 @@ impl AgentPanel {
                                 spread_radius: px(-4.),
                             }])
                             .cursor_text()
-                            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "enter"
-                                    && event.keystroke.modifiers.secondary()
-                                    && this.popup.is_none()
-                                {
-                                    this.submit_now(cx);
-                                    cx.stop_propagation();
-                                }
-                            }))
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, window, cx| {
+                                    let key = event.keystroke.key.as_str();
+                                    let held = event.keystroke.modifiers.secondary();
+                                    let free = !cfg!(target_os = "macos")
+                                        || !this.quotes.is_empty()
+                                        || this.input.read(cx).is_empty();
+                                    if held && free && ["up", "down"].contains(&key) {
+                                        this.step_reply(key == "up", window, cx);
+                                        return cx.stop_propagation();
+                                    }
+                                    if key == "escape"
+                                        && this.popup.is_none()
+                                        && !this.quotes.is_empty()
+                                    {
+                                        this.quotes.clear();
+                                        cx.notify();
+                                        return cx.stop_propagation();
+                                    }
+                                    if event.keystroke.key == "enter"
+                                        && event.keystroke.modifiers.secondary()
+                                        && this.popup.is_none()
+                                    {
+                                        this.submit_now(cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .capture_action(cx.listener(
                                 |this, _: &ui::input_actions::Paste, _, cx| {
                                     if this.paste_image(cx) {
@@ -3124,6 +3686,38 @@ impl AgentPanel {
                                     )
                                 },
                             )
+                            .children(self.quotes.iter().enumerate().map(|(ix, (from, quote))| {
+                                h_flex()
+                                    .px_2()
+                                    .pt_2()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Reply)
+                                            .size(IconSize::Small)
+                                            .color(Color::Accent),
+                                    )
+                                    .child(
+                                        self.quote_card(
+                                            ("quote", ix),
+                                            "Reply to ",
+                                            *from,
+                                            quote,
+                                            cx,
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .child(
+                                        IconButton::new(("unquote", ix), IconName::Close)
+                                            .size(ButtonSize::Compact)
+                                            .icon_size(IconSize::XSmall)
+                                            .tooltip_with_key("Do not reply to it", "Esc")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.quotes.remove(ix);
+                                                this.input.read(cx).focus(window);
+                                                cx.notify();
+                                            })),
+                                    )
+                            }))
                             .child(
                                 div()
                                     .w_full()
@@ -3268,18 +3862,7 @@ impl AgentPanel {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors;
         let weak = cx.entity().downgrade();
-        let title = self.entries.iter().find_map(|entry| match entry {
-            Entry::User(text, _) => Some(
-                text.lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(60)
-                    .collect::<String>(),
-            ),
-            _ => None,
-        });
-        let title = title.unwrap_or("New chat".into());
+        let title = self.title().unwrap_or("New chat".into());
         let history = weak.clone();
         let chats = Select::new("agent-chats", title.clone())
             .icon(IconName::MessageSquare)
@@ -3451,6 +4034,14 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+fn reply_button(id: impl Into<ElementId>, ix: usize, cx: &mut Context<AgentPanel>) -> IconButton {
+    IconButton::new(id, IconName::Reply)
+        .size(ButtonSize::Compact)
+        .icon_size(IconSize::XSmall)
+        .tooltip("Reply")
+        .on_click(cx.listener(move |this, _, window, cx| this.reply(ix, window, cx)))
 }
 
 fn copy_button(id: impl Into<ElementId>, text: String) -> IconButton {
@@ -3781,6 +4372,39 @@ fn render_part(part: &Value, weave: &mut Weave, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+const QUOTE_MAX: usize = 2000;
+const FLASH: Duration = Duration::from_millis(1500);
+
+fn quoted(text: &str) -> String {
+    let lines = text.lines().map(|line| format!("> {line}\n"));
+    lines.collect::<String>() + "\n"
+}
+
+fn split_quote(text: &str) -> (Vec<String>, &str) {
+    let (mut quotes, mut end, mut fresh) = (Vec::<String>::new(), 0, true);
+    for line in text.split_inclusive('\n') {
+        if let Some(said) = line.strip_prefix('>') {
+            let said = said.strip_prefix(' ').unwrap_or(said);
+            match quotes.last_mut().filter(|_| !fresh) {
+                Some(last) => last.push_str(said),
+                None => quotes.push(said.into()),
+            }
+            fresh = false;
+        } else if end > 0 && line.trim().is_empty() {
+            fresh = true;
+        } else {
+            break;
+        }
+        end += line.len();
+    }
+    let quotes = quotes.iter().map(|one| one.trim().to_string());
+    (quotes.collect(), &text[end..])
+}
+
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn is_command(text: &str) -> bool {
     text.strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
@@ -3881,7 +4505,9 @@ impl Render for AgentPanel {
             .on_drop(cx.listener(|this, path: &DraggedPath, window, cx| {
                 this.take_files(std::slice::from_ref(&path.0), window, cx)
             }))
-            .child(self.render_header(cx))
+            .when(self.watched.is_none(), |this| {
+                this.child(self.render_header(cx))
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -3914,7 +4540,7 @@ impl Render for AgentPanel {
                                         cx.listener(|this, _, _, _| this.dragging = false),
                                     )
                                     .map(|this| {
-                                        if self.entries.is_empty() {
+                                        if self.entries.is_empty() && self.watched.is_none() {
                                             return this.child(self.render_empty(cx));
                                         }
                                         this.child(
@@ -3944,9 +4570,12 @@ impl Render for AgentPanel {
                                                 .bg(fade),
                                         )
                                     })
-                                    .children(self.render_pill(cx)),
+                                    .children(self.render_pill(cx))
+                                    .children(self.render_picked_bar(cx)),
                             )
-                            .child(self.render_composer(window, cx)),
+                            .when(self.watched.is_none(), |this| {
+                                this.child(self.render_composer(window, cx))
+                            }),
                     )
                     .when(self.has_summary(window, cx), |this| {
                         this.child(self.render_summary(cx))
@@ -3965,6 +4594,16 @@ impl Render for AgentPanel {
 mod tests {
     use super::{asks_trust, compacted, inside, is_command, is_limit};
     use std::path::Path;
+
+    #[test]
+    fn quotes_are_told_from_what_you_say() {
+        let sent = super::quoted("one\n\ntwo") + &super::quoted("three") + "why?\n> no";
+        assert_eq!(
+            super::split_quote(&sent),
+            (vec!["one\n\ntwo".into(), "three".into()], "why?\n> no")
+        );
+        assert_eq!(super::split_quote("hi"), (Vec::new(), "hi"));
+    }
 
     #[test]
     fn commands_are_told_from_paths() {

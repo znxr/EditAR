@@ -4,6 +4,19 @@ All notable changes to EditAR are documented here. Write for people using EditAR
 not for the commit log. Every release needs a section: it becomes the notes of the
 release that the update window links to.
 
+## [0.1.7] - 2026-12-28
+
+### New
+
+- **Reply to a message**, yours or of the agent, like in any messaging app: with its button, with a right click or with Ctrl+Up from the message box (Cmd+Up on macOS). The message you reply to shows on top of yours, and clicking it takes you there. You can also select a piece of any message and quote only that.
+- **Go back to any message.** Pick one of your messages and the chat returns to that moment, ready for you to write it differently; in a Git project, the files can return with it. "Agent: Undo going back" brings everything again. You can also continue from any message, recent or old, in another chat and leave yours as it is. With Claude Code; other agents, if they support it.
+- **Side chats.** "Ask in side chat" opens another chat next to yours to clear up a doubt without interrupting the agent or filling its conversation. With Claude Code it already knows what you have talked about; other agents may start only with what you quote. If the answer is useful, bring it to your chat with one button.
+- **See what each subagent is doing.** When the agent splits the work, each subagent shows its current step in the chat and in the summary of the full window. Click one to follow everything it does, or stop only that one. Works with the agents that report their subagents, such as Claude Code.
+
+### Fixed
+
+- Escape closes the right-click menu of the chat.
+
 ## [0.1.6] - 2026-12-26
 
 ### New

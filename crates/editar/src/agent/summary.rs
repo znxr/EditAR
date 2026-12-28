@@ -64,6 +64,7 @@ impl AgentPanel {
     pub(super) fn has_summary(&self, window: &Window, cx: &App) -> bool {
         self.zoomed
             && settings::flag("agent_summary", cx)
+            && self.watched.is_none()
             && window.viewport_size().width >= rems_from_px(ROOM).to_pixels(window.rem_size())
     }
 
@@ -227,7 +228,7 @@ impl AgentPanel {
 
     fn summary_part(
         &self,
-        title: &'static str,
+        title: impl Into<SharedString>,
         at: usize,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
@@ -285,7 +286,7 @@ impl AgentPanel {
             };
             row(("summary-step", ix), icon, color, text.clone().into()).into_any_element()
         });
-        let files = self.edits().into_iter().enumerate();
+        let files = self.edits(cx).into_iter().enumerate();
         let files = files.map(|(ix, (path, count))| {
             let name = file_name(&path);
             let (icon, color) = crate::explorer::file_icon(&name);
@@ -316,9 +317,33 @@ impl AgentPanel {
             .into_any_element()
         });
         let (steps, files, past) = (steps.collect(), files.collect(), past.collect());
+        let working = self.children.iter().filter(|child| child.is_working());
+        let working = working.count();
+        let mut crew = self.child_rows(cx);
+        if working > 1 {
+            crew.insert(
+                0,
+                row(
+                    "summary-stop-all",
+                    IconName::Stop,
+                    Color::Muted,
+                    "Stop all of them".into(),
+                )
+                .on_click(cx.listener(|this, _, _, _| {
+                    let working = this.children.iter().filter(|child| child.is_working());
+                    working.for_each(|child| this.stop_child(&child.id))
+                }))
+                .into_any_element(),
+            );
+        }
+        let crew_title = match (working, self.children.len()) {
+            (0, all) => format!("SUBAGENTS · {all}"),
+            (some, all) => format!("SUBAGENTS · {some} OF {all} WORKING"),
+        };
         let parts = [
             Some(self.summary_agent(cx)),
             Some(self.summary_project(cx)),
+            self.summary_part(crew_title, 3, crew, cx),
             self.summary_part("PLAN", 0, steps, cx),
             self.summary_part("CHANGED IN THIS CHAT", 1, files, cx),
             self.summary_part("PREVIOUS CHATS", 2, past, cx),

@@ -136,6 +136,12 @@ fn drop_task(job: &Job) -> Result<(), String> {
     git::run(&job.repo, &["branch", "-D", &job.branch]).map(|_| ())
 }
 
+fn label(panel: &AgentPanel) -> String {
+    let task = panel.task.as_ref().map(|task| task.title.clone());
+    let title = task.or_else(|| panel.title().filter(|title| !title.is_empty()));
+    title.unwrap_or_else(|| "Side chat".into())
+}
+
 impl Workspace {
     pub fn talker(&self) -> Entity<AgentPanel> {
         let mate = self.mate.and_then(|at| self.crew.get(at));
@@ -175,20 +181,88 @@ impl Workspace {
         self.show_mate(Some(next), window, cx);
     }
 
-    fn hire(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) -> usize {
+    fn hire_for(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let root: Arc<Path> = job.path.clone().into();
         let tests = cx.new(Tests::new);
         tests.update(cx, |tests, cx| {
             tests.set_folders(vec![(job.title.clone(), root.clone())], cx)
         });
+        let at = self.hire(tests, root.clone(), vec![root], window, cx);
+        let panel = self.crew[at].panel.clone();
+        panel.update(cx, |panel, _| panel.task = Some(job));
+        at
+    }
+
+    pub fn open_side(
+        &mut self,
+        from: Entity<AgentPanel>,
+        quote: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentPanel> {
+        let (root, folders, seed) = from.read(cx).branch_off();
+        let at = self.hire(self.tests.clone(), root, folders, window, cx);
+        let panel = self.crew[at].panel.clone();
+        panel.update(cx, |panel, cx| {
+            panel.begin_aside(seed);
+            if let Some(quote) = quote {
+                panel.quote(&quote, window, cx);
+            }
+        });
+        self.show_mate(Some(at), window, cx);
+        panel
+    }
+
+    pub fn show_talker(
+        &mut self,
+        panel: Entity<AgentPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.right {
+            self.toggle_agent(window, cx);
+        }
+        let known = self.crew.iter().position(|mate| mate.panel == panel);
+        let at = known.or_else(|| (panel != self.agent).then(|| self.join(panel, cx)));
+        self.show_mate(at, window, cx);
+    }
+
+    pub(super) fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.talker();
+        let watched = panel.read(cx).watched.as_ref();
+        if let Some(parent) = watched.map(|own| own.parent.clone()) {
+            self.crew.retain(|mate| mate.panel != panel);
+            self.mate = None;
+            let parent = parent.upgrade().unwrap_or(self.agent.clone());
+            return self.show_talker(parent, window, cx);
+        }
+        if !panel.read(cx).side {
+            return self.toast("This is not a side chat", false, cx);
+        }
+        panel.update(cx, |panel, cx| panel.reset(cx));
+        self.crew.retain(|mate| mate.panel != panel);
+        self.show_mate(None, window, cx);
+    }
+
+    fn hire(
+        &mut self,
+        tests: Entity<Tests>,
+        root: Arc<Path>,
+        folders: Vec<Arc<Path>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let weak = cx.entity().downgrade();
-        let panel = cx.new(|cx| AgentPanel::new(weak, tests, root.clone(), cx));
+        let panel = cx.new(|cx| AgentPanel::new(weak, tests, root, cx));
         panel.update(cx, |panel, cx| {
             panel.window = window.window_handle().downcast();
-            panel.task = Some(job);
-            panel.set_folders(vec![root], cx);
+            panel.set_folders(folders, cx);
             panel.set_place(self.git.clone(), self.pulls.clone(), cx);
         });
+        self.join(panel, cx)
+    }
+
+    fn join(&mut self, panel: Entity<AgentPanel>, cx: &mut Context<Self>) -> usize {
         let heard = cx.subscribe(&panel, |this, panel, event, cx| {
             let shown = this.right && this.talker() == panel;
             if shown {
@@ -198,8 +272,7 @@ impl Workspace {
                 mate.news = true;
             }
             if settings::flag("agent_notify", cx) {
-                let title = panel.read(cx).task.as_ref().map(|task| task.title.clone());
-                let title = title.unwrap_or_default();
+                let title = label(panel.read(cx));
                 let text = match event {
                     AgentEvent::Finished => format!("Finished: {title}"),
                     AgentEvent::NeedsApproval(_) => format!("Waiting for your approval: {title}"),
@@ -230,7 +303,7 @@ impl Workspace {
                     .is_some_and(|folder| *folder.root == *root)
                 {
                     for job in jobs {
-                        this.hire(job, window, cx);
+                        this.hire_for(job, window, cx);
                     }
                     cx.notify();
                 }
@@ -271,7 +344,7 @@ impl Workspace {
             let job = work.await;
             this.update_in(cx, |this, window, cx| match job {
                 Ok(job) => {
-                    let at = this.hire(job, window, cx);
+                    let at = this.hire_for(job, window, cx);
                     this.show_mate(Some(at), window, cx);
                     this.talker().update(cx, |panel, cx| panel.ask(text, cx));
                 }
@@ -374,59 +447,121 @@ impl Workspace {
             (IconName::GitBranch, color) => (IconName::Folder, color),
             other => other,
         };
-        let chips =
-            h_flex()
-                .flex_wrap()
-                .px_2()
-                .py_1()
-                .gap_1()
-                .child(
-                    chip(
-                        0,
-                        "Your project".into(),
-                        main.0,
-                        main.1,
-                        self.mate.is_none(),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.show_mate(None, window, cx))),
+        let chips = h_flex()
+            .flex_wrap()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .child(
+                chip(
+                    0,
+                    "Your project".into(),
+                    main.0,
+                    main.1,
+                    self.mate.is_none(),
                 )
-                .children(self.crew.iter().enumerate().map(|(ix, mate)| {
-                    let panel = mate.panel.read(cx);
-                    let (icon, color) = status(panel, mate.news);
-                    let title = panel.task.as_ref().map(|task| task.title.clone());
-                    let title = title.unwrap_or_default();
-                    let short: String = title.chars().take(24).collect();
-                    let short = if short.len() < title.len() {
-                        format!("{}…", short.trim_end())
-                    } else {
-                        short
-                    };
-                    chip(ix + 1, short, icon, color, self.mate == Some(ix))
-                        .tooltip(title)
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(|this, _, window, cx| this.show_mate(None, window, cx))),
+            )
+            .children(self.crew.iter().enumerate().map(|(ix, mate)| {
+                let panel = mate.panel.read(cx);
+                let (icon, color) = match status(panel, mate.news) {
+                    (IconName::GitBranch, color) if panel.side => (IconName::MessageSquare, color),
+                    (IconName::GitBranch, color) if panel.watched.is_some() => {
+                        (IconName::Bot, color)
+                    }
+                    other => other,
+                };
+                let title = label(panel);
+                let short: String = title.chars().take(24).collect();
+                let short = if short.len() < title.len() {
+                    format!("{}…", short.trim_end())
+                } else {
+                    short
+                };
+                chip(ix + 1, short, icon, color, self.mate == Some(ix))
+                    .tooltip(title)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
                             this.show_mate(Some(ix), window, cx)
-                        }))
-                }));
+                        }),
+                    )
+            }));
         let bar = self.mate.and_then(|at| {
             let panel = self.crew.get(at)?.panel.read(cx);
-            let (task, busy) = (panel.task.as_ref()?, panel.is_busy());
-            let path = task.path.clone();
+            let busy = panel.is_busy();
             let button = |id: &'static str, text: &'static str| {
                 Button::new(id, text).size(ButtonSize::Compact)
             };
-            Some(
-                h_flex()
-                    .px_2()
-                    .pb_1()
-                    .gap_1()
+            let row = |text: &'static str| {
+                h_flex().px_2().pb_1().gap_1().child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(text)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+            };
+            if panel.watched.is_some() {
+                return Some(
+                    row(if busy {
+                        "A subagent, still working"
+                    } else {
+                        "A subagent, no longer working"
+                    })
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new("Works in its own copy")
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
+                        button("child-stop", "Stop")
+                            .disabled(!busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.talker().update(cx, |panel, cx| panel.stop(cx))
+                            })),
                     )
+                    .child(
+                        button("child-close", "Close")
+                            .style(ButtonStyle::Ghost)
+                            .tooltip("Closes this view. The subagent goes on")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_side(window, cx)),
+                            ),
+                    ),
+                );
+            }
+            if panel.side {
+                let known = if panel.recalls {
+                    "Knows the chat so far"
+                } else {
+                    "Starts from zero"
+                };
+                let answered = panel.has_answer();
+                return Some(
+                    row(known)
+                        .child(
+                            button("side-quote", "Bring answer")
+                                .disabled(busy || !answered)
+                                .tooltip("Quotes its last answer in the chat of your project")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let side = this.talker();
+                                    let messages = side.update(cx, |side, _| side.messages());
+                                    let answer = messages.into_iter().find(|(_, yours, _)| !yours);
+                                    if let Some((.., text)) = answer {
+                                        this.show_mate(None, window, cx);
+                                        this.agent
+                                            .update(cx, |agent, cx| agent.quote(&text, window, cx));
+                                    }
+                                })),
+                        )
+                        .child(
+                            button("side-close", "Close")
+                                .style(ButtonStyle::Ghost)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.close_side(window, cx)),
+                                ),
+                        ),
+                );
+            }
+            let path = panel.task.as_ref()?.path.clone();
+            Some(
+                row("Works in its own copy")
                     .child(
                         button("mate-bring", "Bring here")
                             .disabled(busy)
